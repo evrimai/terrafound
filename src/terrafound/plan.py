@@ -32,6 +32,7 @@ class PlanIndex:
     config_resources: dict[str, dict] = field(default_factory=dict)  # config_key -> config resource
     references: dict[str, set[str]] = field(default_factory=dict)  # config_key -> referenced config keys
     module_outputs: dict[str, set[str]] = field(default_factory=dict)  # "module.a.module.b" -> resource keys its outputs use
+    var_refs: dict[str, set[str]] = field(default_factory=dict)  # root resource key or "module.x" -> root variables it uses
     changes: dict[str, dict] = field(default_factory=dict)  # address -> resource_change
     default_region: str | None = None
 
@@ -56,6 +57,8 @@ class PlanIndex:
             for d in r.get("depends_on") or []:
                 refs.add(d)
             self.references[key] = {_absolute(prefix, x) for x in refs if _normalize(x)}
+            if not prefix:
+                self.var_refs[key] = _var_names(refs)
         outs: set[str] = set()
         for o in (mod.get("outputs") or {}).values():
             refs = set()
@@ -63,6 +66,13 @@ class PlanIndex:
             outs |= {_absolute(prefix, x) for x in refs if _normalize(x)}
         self.module_outputs[prefix.rstrip(".")] = outs
         for name, call in (mod.get("module_calls") or {}).items():
+            if not prefix:
+                refs = set()
+                _collect_refs(call.get("expressions") or {}, refs)
+                for e in ("count_expression", "for_each_expression"):
+                    if call.get(e):
+                        _collect_refs(call[e], refs)
+                self.var_refs[f"module.{name}"] = _var_names(refs)
             self._walk(call.get("module") or {}, f"{prefix}module.{name}.")
 
     def pending(self, in_state: set[str]) -> list[Pending]:
@@ -131,6 +141,10 @@ class PlanIndex:
                 out[address] = imp["id"]
         return out
 
+    def var_consumers(self, name: str) -> set[str]:
+        """Root resource keys and root module calls ("module.x") that use root variable `name`."""
+        return {k for k, names in self.var_refs.items() if name in names}
+
     def consumers_of(self, config_key: str) -> set[str]:
         """Config keys of resources whose expressions reference `config_key`, following module outputs
         and module inputs one level each way."""
@@ -152,6 +166,10 @@ def _collect_refs(expr: object, out: set[str]) -> None:
     elif isinstance(expr, list):
         for v in expr:
             _collect_refs(v, out)
+
+
+def _var_names(refs: set[str]) -> set[str]:
+    return {r.split(".")[1].split("[")[0] for r in refs if r.startswith("var.")}
 
 
 def _normalize(ref: str) -> str | None:

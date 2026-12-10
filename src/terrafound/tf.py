@@ -35,6 +35,8 @@ class Diagnostic:
     address: str | None
     filename: str | None
     line: int | None
+    context: str | None = None  # e.g. 'resource "aws_route_table_association" "private"'
+    unknown_refs: list[str] = field(default_factory=list)  # traversals the diagnostic says are unknown
 
     def __str__(self) -> str:
         where = f" ({self.address})" if self.address else ""
@@ -208,6 +210,7 @@ def parse_json_stream(stdout: str) -> list[Diagnostic]:
             continue
         d = msg.get("diagnostic", {})
         rng = d.get("range") or {}
+        snip = d.get("snippet") or {}
         out.append(
             Diagnostic(
                 severity=d.get("severity", "error"),
@@ -216,6 +219,9 @@ def parse_json_stream(stdout: str) -> list[Diagnostic]:
                 address=d.get("address"),
                 filename=rng.get("filename"),
                 line=(rng.get("start") or {}).get("line"),
+                context=snip.get("context"),
+                unknown_refs=[v["traversal"] for v in snip.get("values") or []
+                              if "known only after apply" in v.get("statement", "") and v.get("traversal")],
             )
         )
     return out
