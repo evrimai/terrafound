@@ -22,6 +22,8 @@ _LINE = re.compile(
     r"Destroying\.\.\.|Still [a-z]+\.\.\.)\s*(?:\[id=(?P<id>[^\]\n]*)\])?"
 )
 _IMPORT_FROM = re.compile(_ADDR + r': (?:Importing from ID|Preparing import\.\.\.) \[id=(?P<id>[^\]\n]*)\]')
+# `terraform import` prints: aws_vpc.main: Importing from ID "vpc-123"...
+_IMPORT_QUOTED = re.compile(_ADDR + r': Importing from ID (?P<id>"(?:[^"\\]|\\.)*")\.\.\.')
 
 
 @dataclass
@@ -37,6 +39,11 @@ def parse_log(text: str, source: str) -> dict[str, Harvested]:
     out: dict[str, Harvested] = {}
     for n, raw in enumerate(text.splitlines(), 1):
         line = _ANSI.sub("", raw)
+        for m in _IMPORT_QUOTED.finditer(line):
+            address = m.group("addr")
+            a = A.try_parse(address)
+            if a is not None and a.mode == "managed":
+                out[address] = Harvested(address, json.loads(m.group("id")), f"log:{source}:{n}", True)
         for m in _LINE.finditer(line):
             address, verb, rid = m.group("addr"), m.group("verb"), m.group("id")
             a = A.try_parse(address)
