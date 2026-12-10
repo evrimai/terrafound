@@ -209,6 +209,32 @@ def credential_rotations(idx: PlanIndex, local: dict, variables: dict) -> list[D
     return out
 
 
+def replacements(idx: PlanIndex) -> list[Decision]:
+    out = []
+    for address, rc in sorted(idx.changes.items()):
+        ch = rc.get("change") or {}
+        acts = sorted(ch.get("actions", []))
+        if rc.get("mode") != "managed" or acts not in (["create", "delete"], ["delete"]):
+            continue
+        paths = [".".join(str(x) for x in p) for p in ch.get("replace_paths") or []]
+        if acts == ["delete"]:
+            consequence = f"Applying destroys `{address}`: it is in state but not in the configuration."
+            options = ["Find out why the configuration no longer has it; if it shouldn't be managed here, remove it "
+                       "from the rebuilt state with `terraform state rm`.",
+                       "If the address changed, move it with `terraform state mv` or a `moved {}` block."]
+        else:
+            consequence = (f"Applying destroys and recreates `{address}`"
+                           + (f" because of {', '.join(f'`{p}`' for p in paths)}" if paths else "") + ".")
+            options = ["Check whether the import matched the wrong object (compare the ID with the planned values).",
+                       "If the provider can't read the argument back, set it in the rebuilt state to the configured "
+                       "value, or add it to `lifecycle { ignore_changes }`.",
+                       "Change the configuration to match the live value."]
+        out.append(Decision("destroy" if acts == ["delete"] else "replace", address, consequence,
+                            [{"address": address, "action": action_label(rc)}], options,
+                            {"replace_paths": paths} if paths else {}))
+    return out
+
+
 def unconfirmed_matches(idx: PlanIndex, resolutions: dict) -> list[Decision]:
     out = []
     for address, r in sorted(resolutions.items()):
@@ -238,7 +264,8 @@ def collect(final: dict, local: dict, variables: dict, sentinels: dict[str, str]
             resolutions: dict | None = None) -> list[Decision]:
     idx = PlanIndex.load(final)
     return (unconfirmed_matches(idx, resolutions or {}) + unrecoverable_local(idx)
-            + unrecovered_values(idx, local, variables, sentinels) + credential_rotations(idx, local, variables))
+            + unrecovered_values(idx, local, variables, sentinels) + credential_rotations(idx, local, variables)
+            + replacements(idx))
 
 
 _BLOCK = re.compile(r'^(resource|data|module) "([^"]+)"(?: "([^"]+)")?')

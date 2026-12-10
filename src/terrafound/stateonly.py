@@ -29,6 +29,7 @@ STATE_ONLY: dict[str, list[str]] = {
     "aws_cloudwatch_log_group": ["skip_destroy"],
     "aws_ssm_parameter": ["overwrite"],
     "aws_sqs_queue": [],
+    "aws_eks_cluster": ["access_config.bootstrap_cluster_creator_admin_permissions"],
     "aws_eks_addon": ["resolve_conflicts_on_create", "resolve_conflicts_on_update", "preserve"],
     "aws_acm_certificate": ["early_renewal_duration"],
     "aws_cloudfront_distribution": ["retain_on_delete", "wait_for_deployment"],
@@ -48,6 +49,22 @@ STATE_ONLY = {k: v for k, v in STATE_ONLY.items() if v}
 COMMON = ["timeouts"]
 
 
+def _patch_nested(attrs: dict, p: Pending, block: str, key: str) -> int:
+    """`block.key` for a nested block, which state and plans hold as a list of objects."""
+    have, want = attrs.get(block), p.after.get(block)
+    unknown = p.after_unknown.get(block)
+    if not isinstance(have, list) or not isinstance(want, list) or len(have) != len(want) or unknown is True:
+        return 0
+    n = 0
+    for i, (h, w) in enumerate(zip(have, want)):
+        u = unknown[i] if isinstance(unknown, list) and i < len(unknown) else {}
+        if isinstance(h, dict) and isinstance(w, dict) and key in w and not (isinstance(u, dict) and u.get(key)) \
+                and h.get(key) != w[key]:
+            h[key] = w[key]
+            n += 1
+    return n
+
+
 def patch(tf: Terraform, pendings: dict[str, Pending], addresses: set[str]) -> int:
     st = tf.read_state()
     if not st:
@@ -60,6 +77,9 @@ def patch(tf: Terraform, pendings: dict[str, Pending], addresses: set[str]) -> i
             continue
         attrs = insts[a][1].setdefault("attributes", {})
         for k in STATE_ONLY.get(p.type, []) + COMMON:
+            if "." in k:
+                changed += _patch_nested(attrs, p, *k.split(".", 1))
+                continue
             if k in p.after and not p.after_unknown.get(k) and attrs.get(k) != p.after[k]:
                 attrs[k] = p.after[k]
                 changed += 1
