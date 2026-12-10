@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from .harvest import Harvested
 from .plan import Pending, PlanIndex
-from .rules import NO_REMOTE_OBJECT_SAFE, RECOVERABLE_LOCAL, UNRECOVERABLE, Ctx, rule_id
+from .rules import NO_REMOTE_OBJECT_SAFE, shown_id, RECOVERABLE_LOCAL, UNRECOVERABLE, Ctx, rule_id
 
 RESOLVED = "resolved"
 AMBIGUOUS = "ambiguous"
@@ -36,8 +36,10 @@ class Resolution:
         for k in ("id", "source", "note"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
+        if self.id:
+            d["id"] = shown_id(self.type, self.id)
         if self.candidates:
-            d["candidates"] = self.candidates
+            d["candidates"] = [shown_id(self.type, c) for c in self.candidates]
         return d
 
 

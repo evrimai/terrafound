@@ -14,11 +14,11 @@ from . import addr as A
 from .commit import commit
 from .decisions import EXIT_DECISIONS, collect, plan_blocked
 from .harvest import Harvested, load_sources, parse_overrides
-from .localvals import drop_leftover_sentinels, is_sentinel, recover
+from .localvals import patch_inputs, drop_leftover_sentinels, is_sentinel, recover
 from .plan import PlanIndex
 from .report import summarize, write
 from .resolve import FAILED, RESOLVED, Resolution, reject_duplicates, resolve
-from .rules import RECOVERABLE_LOCAL, Ctx
+from .rules import RECOVERABLE_LOCAL, Ctx, shown_id
 from .tf import Terraform, TerraformError
 
 
@@ -148,9 +148,12 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         from .stateonly import patch
 
         patch(tf, {p.address: p for p in pending}, set(result.imported))
+        for p in pending:
+            if p.type in RECOVERABLE_LOCAL and p.address in result.imported:
+                patch_inputs(tf, p)
         for a, why in result.failed.items():
             rejected.setdefault(a, set()).add(todo[a])
-            failures[a] = f"{todo[a]!r}: {why}"
+            failures[a] = f"{shown_id(A.parse(a).type, todo[a])!r}: {why}"
             r = resolutions.get(a)
             if r:
                 r.status, r.note = FAILED, failures[a]
@@ -294,7 +297,9 @@ def _plan(tf: Terraform, planfile: Path) -> dict | None:
 
 def cmd_harvest(ns: argparse.Namespace) -> int:
     ids, _ = load_sources([Path(p) for p in ns.files], Ctx(account_id=ns.account))
-    json.dump({a: {"id": h.id, "source": h.source} for a, h in sorted(ids.items())}, sys.stdout, indent=2)
+    out = {a: {"id": h.id if ns.show_secrets else shown_id(A.parse(a).type, h.id), "source": h.source}
+           for a, h in sorted(ids.items())}
+    json.dump(out, sys.stdout, indent=2)
     print()
     return 0
 
@@ -377,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("harvest", help="print address -> ID pairs found in logs, state or plan files")
     h.add_argument("files", nargs="+")
     h.add_argument("--account", help="AWS account ID, for rules that build ARNs")
+    h.add_argument("--show-secrets", action="store_true", help="print random_password/random_string values")
     h.set_defaults(fn=cmd_harvest)
 
     p = sub.add_parser("push", help="upload a rebuilt state file to S3 (refuses to overwrite)")

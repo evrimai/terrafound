@@ -347,6 +347,17 @@ NO_REMOTE_OBJECT_SAFE = {
 # Local-only resources whose value can be recovered from consumers (see secrets.py).
 RECOVERABLE_LOCAL = {"random_password", "random_string", "random_id", "random_uuid", "random_integer", "random_pet"}
 
+# Types whose import ID is the secret value itself.
+SECRET_ID_TYPES = {"random_password", "random_string"}
+
+
+def shown_id(type_: str, rid: str | None) -> str | None:
+    """The import ID as it may appear in logs, reports and command lines."""
+    if rid is None or type_ not in SECRET_ID_TYPES:
+        return rid
+    return f"<redacted, {len(rid)} characters>"
+
+
 # Local-only resources that cannot be imported at all.
 UNRECOVERABLE = {"tls_private_key", "tls_self_signed_cert", "tls_cert_request", "tls_locally_signed_cert"}
 

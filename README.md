@@ -101,7 +101,8 @@ terrafound rebuild DIR
   --ids FILE              manual `address id` lines or a JSON object (highest priority)
   --profile P --region R  AWS profile and default region for lookups and for terraform
   --dry-run               resolve one round and write imports.tf without importing
-  --import-only           write state only with `terraform import`, one resource at a time (slower)
+  --import-only           write state with `terraform import`, one resource at a time (slower);
+                          random_password/random_string still go through a plan to keep them off argv
   --out DIR               output directory (default ./terrafound-out/<dir>)
 
 terrafound harvest FILE...   print address -> ID pairs found in logs/state/plans

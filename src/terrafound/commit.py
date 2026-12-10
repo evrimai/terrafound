@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from . import addr as A
 from . import log
+from .rules import SECRET_ID_TYPES
 from .tf import IMPORTS_FILE, Terraform, TerraformError
 
 MAX_PLAN_ATTEMPTS = 8
@@ -67,7 +68,9 @@ def commit(tf: Terraform, pairs: dict[str, str], in_config: set[str] | None = No
     todo = {a: i for a, i in pairs.items() if a not in in_state}
     cli: dict[str, str] = {}
     if tf.import_only:
-        cli, todo = todo, {}
+        # Secret values would be on the `terraform import` command line, so they use the plan path.
+        cli = {a: i for a, i in todo.items() if A.parse(a).type not in SECRET_ID_TYPES}
+        todo = {a: i for a, i in todo.items() if a not in cli}
     planfile = tf.workdir / "commit.tfplan"
 
     for _ in range(MAX_PLAN_ATTEMPTS):

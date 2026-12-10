@@ -87,3 +87,13 @@ def test_synthetic_id_types_have_rules_where_possible():
               "aws_secretsmanager_secret_version"):
         assert t in STATE_ID_NOT_IMPORTABLE
         assert t in RULES
+
+
+def test_secret_ids_are_redacted():
+    from terrafound.resolve import Resolution
+    from terrafound.rules import shown_id
+
+    assert shown_id("random_password", "hunter2") == "<redacted, 7 characters>"
+    assert shown_id("aws_vpc", "vpc-1") == "vpc-1"
+    r = Resolution("random_password.a", "random_password", "resolved", "hunter2", "ids:x")
+    assert "hunter2" not in str(r.to_json())
