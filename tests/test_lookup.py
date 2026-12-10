@@ -120,3 +120,15 @@ def test_untagged_vpc_on_cidr_alone_is_weak():
     v = V({"cidr_block": "10.0.0.0/16", "tags": {"Name": "main"}})
     assert not _weak_reason("aws_vpc", v)
     assert _matched_on("aws_vpc", v) == "CIDR block 10.0.0.0/16 and tags Name=main"
+
+
+def test_same_id_in_two_modules_in_one_region_is_a_duplicate():
+    from terrafound.resolve import DUPLICATE, reject_duplicates
+
+    ps = [pending("module.a.aws_route_table.private", "aws_route_table", {}),
+          pending("module.b.aws_route_table.private", "aws_route_table", {})]
+    ps[0].config = {"provider_config_key": "module.a:aws"}
+    ps[1].config = {"provider_config_key": "module.b:aws"}
+    res = resolve(ps, PlanIndex(raw={}), {}, None, aws=FakeAws(Lookup(["rtb-1"])))
+    reject_duplicates(res, {}, {})
+    assert [r.status for r in res] == [DUPLICATE, DUPLICATE]
