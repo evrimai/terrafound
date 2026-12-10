@@ -109,7 +109,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             others = Others(idx.raw.get("variables"), (idx.raw.get("configuration") or {}).get("provider_config"))
         in_state = tf.state_addresses()
         pending = idx.pending(in_state)
-        cfg_imports = {a: i for a, i in idx.config_imports().items() if a not in in_state}
+        cfg_imports = {a: i for a, i in idx.config_imports().items()
+                       if a not in in_state and i not in rejected.get(a, set())}
         if not pending and not cfg_imports:
             log.info("nothing left to import")
             break

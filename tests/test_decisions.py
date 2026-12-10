@@ -117,3 +117,30 @@ def test_plan_blocked_from_json_diagnostic():
     assert (d.kind, d.address, d.open) == ("plan_blocked", "aws_ssm_parameter.per_vpc", True)
     assert d.detail["depends_on"] == ["aws_vpc.main"]
     assert d.detail["file"] == "main.tf:42"
+
+
+def test_replace_and_destroy_are_decisions():
+    p = plan(
+        [dict(rc("aws_eks_cluster.main", "aws_eks_cluster", ["delete", "create"], {}, {}),
+              change={"actions": ["delete", "create"], "before": {}, "after": {}, "after_unknown": {},
+                      "replace_paths": [["access_config", 0, "bootstrap_cluster_creator_admin_permissions"]]}),
+         rc("aws_s3_bucket.old", "aws_s3_bucket", ["delete"], {}, None)],
+        [cfg("aws_eks_cluster.main", "aws_eks_cluster")],
+    )
+    ds = collect(p, {}, {}, {})
+    rep = by_kind(ds, "replace")["aws_eks_cluster.main"]
+    assert rep.open and rep.detail["replace_paths"] == ["access_config.0.bootstrap_cluster_creator_admin_permissions"]
+    assert by_kind(ds, "destroy")["aws_s3_bucket.old"].open
+
+
+def test_eks_bootstrap_flag_is_set_in_state():
+    from terrafound.addr import parse as P
+    from terrafound.plan import Pending
+    from terrafound.stateonly import _patch_nested
+
+    attrs = {"access_config": [{"authentication_mode": "API", "bootstrap_cluster_creator_admin_permissions": None}]}
+    p = Pending("aws_eks_cluster.main", P("aws_eks_cluster.main"), "aws_eks_cluster", "", {
+        "access_config": [{"authentication_mode": "API", "bootstrap_cluster_creator_admin_permissions": False}]},
+        {"access_config": [{}]}, None, None)
+    assert _patch_nested(attrs, p, "access_config", "bootstrap_cluster_creator_admin_permissions") == 1
+    assert attrs["access_config"][0]["bootstrap_cluster_creator_admin_permissions"] is False
