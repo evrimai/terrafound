@@ -67,6 +67,36 @@ def _sentinel(p: Pending, i: int) -> Probe | None:
     return None
 
 
+SENTINEL_TAG = b"TFND"
+_UUID_SENTINEL = "00000000-0000-0000-0000-0000f00d"
+
+
+def is_sentinel(type_: str, attrs: dict) -> bool:
+    """True if a random_* instance in state still holds a probe value."""
+    if type_ in ("random_password", "random_string"):
+        return str(attrs.get("result") or "").startswith(SENTINEL_TAG.decode())
+    if type_ == "random_id":
+        b64 = str(attrs.get("b64_url") or attrs.get("id") or "")
+        try:
+            return base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).startswith(SENTINEL_TAG)
+        except (ValueError, binascii.Error):
+            return False
+    if type_ == "random_uuid":
+        return str(attrs.get("result") or attrs.get("id") or "").startswith(_UUID_SENTINEL)
+    return False
+
+
+def drop_leftover_sentinels(tf: Terraform) -> set[str]:
+    st = tf.read_state()
+    if not st:
+        return set()
+    bad = {a for a, (r, i) in state_instances(st).items() if is_sentinel(r["type"], i.get("attributes") or {})}
+    if bad:
+        log.warn(f"removing probe values left in state by an interrupted run: {', '.join(sorted(bad))}")
+        tf.remove_instances(bad)
+    return bad
+
+
 def _to_import_id(probe: Probe, form: str, value: str) -> str | None:
     if probe.p.type in ("random_password", "random_string", "random_uuid"):
         n = probe.p.after.get("length")
@@ -171,31 +201,33 @@ def recover(tf: Terraform, locals_: list[Pending], harvested_ids: dict[str, str]
             out[p.address] = (None, "no sentinel form for this resource")
             continue
         candidates.append(pr)
-    res = commit(tf, {pr.p.address: pr.sentinel for pr in candidates})
-    for pr in candidates:
-        if pr.p.address not in res.imported:
-            out[pr.p.address] = (None, f"sentinel import failed: {res.failed.get(pr.p.address, '')[:200]}")
-            continue
-        patch_inputs(tf, pr.p)
-        probes.append(pr)
+    # Sentinel values must never stay in state, even if the probe is interrupted.
+    try:
+        res = commit(tf, {pr.p.address: pr.sentinel for pr in candidates})
+        for pr in candidates:
+            if pr.p.address not in res.imported:
+                out[pr.p.address] = (None, f"sentinel import failed: {res.failed.get(pr.p.address, '')[:200]}")
+                continue
+            patch_inputs(tf, pr.p)
+            probes.append(pr)
 
-    if probes:
-        planfile = tf.workdir / "probe.tfplan"
-        try:
-            tf.plan(planfile)
-            plan = tf.show(planfile)
-        except TerraformError as e:
-            log.warn(f"probe plan failed: {e}")
-            plan = {}
-        needles = {(i, form): s for i, pr in enumerate(probes) for form, s in pr.forms.items()}
-        for (i, form), hits in scan(plan, needles).items():
-            pr = probes[i]
-            for val, where in hits.items():
-                rid = _to_import_id(pr, form, val)
-                if rid:
-                    pr.found.setdefault(rid, set()).update(where)
-
-    tf.state_rm(*(pr.p.address for pr in probes))
+        if probes:
+            planfile = tf.workdir / "probe.tfplan"
+            try:
+                tf.plan(planfile)
+                plan = tf.show(planfile)
+            except TerraformError as e:
+                log.warn(f"probe plan failed: {e}")
+                plan = {}
+            needles = {(i, form): s for i, pr in enumerate(probes) for form, s in pr.forms.items()}
+            for (i, form), hits in scan(plan, needles).items():
+                pr = probes[i]
+                for val, where in hits.items():
+                    rid = _to_import_id(pr, form, val)
+                    if rid:
+                        pr.found.setdefault(rid, set()).update(where)
+    finally:
+        tf.remove_instances({pr.p.address for pr in candidates})
     final: dict[str, str] = {}
     why: dict[str, str] = {}
     for pr in probes:
