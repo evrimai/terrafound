@@ -2,8 +2,8 @@
 
 One plan with `import {}` blocks and `-target`s reads every object. The saved plan's prior state
 holds those objects exactly as `apply` would write them, so we copy them into our state file
-and never apply. If the plan file can't be read, each address goes through `terraform import`
-instead, which also only writes state.
+and never apply. If the plan file can't be read, or with `--import-only`, each address goes
+through `terraform import` instead, which also only writes state.
 """
 
 from __future__ import annotations
@@ -65,6 +65,8 @@ def commit(tf: Terraform, pairs: dict[str, str], in_config: set[str] | None = No
         res.imported[a] = pairs[a]
     todo = {a: i for a, i in pairs.items() if a not in in_state}
     cli: dict[str, str] = {}
+    if tf.import_only:
+        cli, todo = todo, {}
     planfile = tf.workdir / "commit.tfplan"
 
     for _ in range(MAX_PLAN_ATTEMPTS):

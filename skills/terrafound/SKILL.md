@@ -42,7 +42,8 @@ ambiguous matches, and judging whether the final plan is safe.
    ```
 
    Use `--tf tofu` for OpenTofu. Run `--dry-run` first if you want to see the resolutions and the
-   generated `imports.tf` without importing anything.
+   generated `imports.tf` without importing anything. Add `--import-only` to have only
+   `terraform import` write state (slower). terrafound never runs `apply` in either mode.
 
 3. **Read `terrafound-out/<dir>/report.md`** (and `report.json` for structure). Work each section:
    - **Not imported, `ambiguous`**: terrafound found several matching objects and lists them.

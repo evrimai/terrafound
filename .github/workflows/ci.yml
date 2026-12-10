@@ -26,6 +26,10 @@ jobs:
       fail-fast: false
       matrix:
         tf: [terraform, tofu]
+        args: [""]
+        include:
+          - tf: terraform
+            args: --import-only
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -41,3 +45,5 @@ jobs:
           tofu_version: "1.13.10"
           tofu_wrapper: false
       - run: tests/e2e/run.sh ${{ matrix.tf }}
+        env:
+          TERRAFOUND_ARGS: ${{ matrix.args }}
