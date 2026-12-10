@@ -186,9 +186,24 @@ class Terraform:
                 out_override.unlink()
         return p.returncode == 0, (p.stderr or p.stdout).strip()
 
-    def state_rm(self, *addresses: str) -> None:
-        if addresses:
-            self.run(["state", "rm", "-lock=false", *addresses], check=False)
+    def remove_instances(self, addresses: set[str]) -> None:
+        """Drop instances from our scratch state file. Raises if any is still there afterwards."""
+        st = self.read_state()
+        if not st or not addresses:
+            return
+        keep = []
+        for r in st.get("resources", []):
+            prefix = (r["module"] + ".") if r.get("module") else ""
+            if r.get("mode") == "managed":
+                r["instances"] = [i for i in r.get("instances", [])
+                                  if f"{prefix}{r['type']}.{r['name']}{render_index(i.get('index_key'))}" not in addresses]
+            if r.get("instances"):
+                keep.append(r)
+        st["resources"] = keep
+        self.write_state(st)
+        left = addresses & self.state_addresses()
+        if left:
+            raise SystemExit(f"terrafound: couldn't remove {', '.join(sorted(left))} from {self.state_path}")
 
     def read_state(self) -> dict | None:
         if not self.state_path.exists():

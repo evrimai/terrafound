@@ -89,3 +89,34 @@ def test_random_id_rejects_wrong_length_and_garbage():
     assert _to_import_id(pr, "hex", "zz" * 32) is None
     assert _to_import_id(pr, "b64_std", "!!!") is None
     assert _to_import_id(pr, "dec", str(2 ** 300)) is None
+
+
+def test_is_sentinel_recognizes_every_probe_form():
+    from terrafound.localvals import is_sentinel
+
+    pw = _sentinel(pending("random_password.a", "random_password", {"length": 24}), 2)
+    rid = _sentinel(pending("random_id.b", "random_id", {"byte_length": 16}), 3)
+    uid = _sentinel(pending("random_uuid.c", "random_uuid", {}), 4)
+    assert is_sentinel("random_password", {"result": pw.sentinel})
+    assert is_sentinel("random_id", {"b64_url": rid.sentinel, "id": rid.sentinel})
+    assert is_sentinel("random_uuid", {"result": uid.sentinel, "id": uid.sentinel})
+    assert not is_sentinel("random_password", {"result": "hunter2hunter2hunter2"})
+    assert not is_sentinel("random_id", {"b64_url": base64.urlsafe_b64encode(b"x" * 16).decode().rstrip("=")})
+    assert not is_sentinel("aws_ssm_parameter", {"value": "TFND"})
+
+
+def test_leftover_sentinels_are_dropped(tmp_path):
+    import json
+
+    from terrafound.localvals import drop_leftover_sentinels
+    from terrafound.tf import Terraform
+
+    tf = Terraform(root=tmp_path, workdir=tmp_path / "out", binary="python3")
+    pw = _sentinel(pending("random_password.a", "random_password", {"length": 24}), 0)
+    state = {"version": 4, "serial": 1, "lineage": "x", "resources": [
+        {"mode": "managed", "type": "random_password", "name": "a", "instances": [{"attributes": {"result": pw.sentinel}}]},
+        {"mode": "managed", "type": "random_password", "name": "b", "instances": [{"attributes": {"result": "realvalue"}}]},
+    ]}
+    tf.state_path.write_text(json.dumps(state))
+    assert drop_leftover_sentinels(tf) == {"random_password.a"}
+    assert tf.state_addresses() == {"random_password.b"}

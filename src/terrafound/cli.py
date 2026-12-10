@@ -14,7 +14,7 @@ from . import addr as A
 from .commit import commit
 from .decisions import EXIT_DECISIONS, collect, plan_blocked
 from .harvest import Harvested, load_sources, parse_overrides
-from .localvals import recover
+from .localvals import drop_leftover_sentinels, is_sentinel, recover
 from .plan import PlanIndex
 from .report import summarize, write
 from .resolve import FAILED, RESOLVED, Resolution, resolve
@@ -68,6 +68,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.info(f"harvested {len(harvested)} address/ID pairs from {len(ns.source or []) + len(ns.ids or [])} files")
 
     tf.init()
+    drop_leftover_sentinels(tf)
     var_sentinels, plan_err = ({}, None) if ns.no_probe_vars else _sentinel_missing_vars(tf, out)
     resolutions: dict[str, Resolution] = {}
     sources: dict[str, str] = {}
@@ -307,6 +308,12 @@ def cmd_push(ns: argparse.Namespace) -> int:
     state = json.loads(Path(ns.state).read_text())
     if state.get("version") != 4 or "lineage" not in state:
         raise SystemExit("terrafound: not a terraform state file (version 4)")
+    from .tf import state_instances
+
+    probes = [a for a, (r, i) in state_instances(state).items() if is_sentinel(r["type"], i.get("attributes") or {})]
+    if probes or "TFND" in Path(ns.state).read_text():
+        raise SystemExit("terrafound: this state still contains terrafound probe values ("
+                         + (", ".join(probes) or "TFND") + "); run `terrafound rebuild` again to clean it up")
     s3 = Aws(profile=ns.profile, default_region=ns.region).client("s3")
     body = Path(ns.state).read_bytes()
     kw = {"Bucket": bucket, "Key": key, "Body": body, "ContentType": "application/json"}
