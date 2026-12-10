@@ -35,6 +35,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     root = Path(ns.dir).resolve()
     out = Path(ns.out or (Path.cwd() / "terrafound-out" / root.name)).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    out.chmod(0o700)
     tf = Terraform(root=root, workdir=out, binary=ns.tf, var_args=_var_args(ns), parallelism=ns.parallelism,
                    import_only=ns.import_only)
 
@@ -379,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_push)
 
     ns = ap.parse_args(argv)
+    # State, plan files and recovered variables hold secrets.
+    os.umask(0o077)
     log.VERBOSE = ns.verbose
     return ns.fn(ns)
 
