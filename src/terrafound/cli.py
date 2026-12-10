@@ -17,7 +17,7 @@ from .harvest import Harvested, load_sources, parse_overrides
 from .localvals import drop_leftover_sentinels, is_sentinel, recover
 from .plan import PlanIndex
 from .report import summarize, write
-from .resolve import FAILED, RESOLVED, Resolution, resolve
+from .resolve import FAILED, RESOLVED, Resolution, reject_duplicates, resolve
 from .rules import RECOVERABLE_LOCAL, Ctx
 from .tf import Terraform, TerraformError
 
@@ -114,6 +114,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             log.info("nothing left to import")
             break
         res = resolve(pending, idx, harvested, account, aws=aws, others=others, rejected=rejected)
+        reject_duplicates(res, imported)
         for r in res:
             if r.status != RESOLVED and r.address in failures:
                 r.status, r.note = FAILED, failures[r.address]
@@ -179,7 +180,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.warn("final plan failed; state is still written")
         return 1
     summary = summarize(final)
-    decisions = collect(final, local, var_report, var_sentinels)
+    decisions = collect(final, local, var_report, var_sentinels, resolutions)
     md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions)
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)

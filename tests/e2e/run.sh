@@ -31,9 +31,21 @@ echo "== apply original ($TF)"
 (cd "$WORK/orig" && $TF init -input=false -no-color >/dev/null && $TF apply -auto-approve -input=false -no-color -var "endpoint=$AWS_ENDPOINT_URL" >"$WORK/apply.log")
 grep -E "^Apply complete" "$WORK/apply.log"
 
+IDS_ARGS=""
+if [ -n "${E2E_IDS_FOR:-}" ]; then
+  # Hand terrafound the IDs a user would confirm by hand, for resources whose lookups need confirmation.
+  "$PY" -m terrafound harvest "$WORK/orig/terraform.tfstate" | "$PY" -c '
+import json, sys
+want = sys.argv[1].split(",")
+for a, h in json.load(sys.stdin).items():
+    if any(a == w or a.startswith(w + "[") for w in want):
+        print(a, h["id"])' "$E2E_IDS_FOR" > "$WORK/ids.txt"
+  IDS_ARGS="--ids $WORK/ids.txt"
+fi
+
 echo "== rebuild with terrafound"
 set +e
-"$PY" -m terrafound rebuild "$WORK/lost" --tf "$TF" --out "$WORK/out" --no-other-lookups --var "endpoint=$AWS_ENDPOINT_URL" ${TERRAFOUND_ARGS:-}
+"$PY" -m terrafound rebuild "$WORK/lost" --tf "$TF" --out "$WORK/out" --no-other-lookups --var "endpoint=$AWS_ENDPOINT_URL" $IDS_ARGS ${TERRAFOUND_ARGS:-}
 code=$?
 set -e
 echo "terrafound exit $code"

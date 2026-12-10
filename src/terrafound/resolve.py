@@ -17,6 +17,8 @@ LOCAL_VALUE = "local_value"
 MISSING = "missing_remote"
 FAILED = "import_failed"
 LOOKUP_ERROR = "lookup_failed"
+NEEDS_CONFIRMATION = "needs_confirmation"
+DUPLICATE = "duplicate_id"
 
 
 @dataclass
@@ -83,13 +85,42 @@ def resolve(
         cands = [c for c in (lk.candidates if lk else []) if c not in bad]
         if lk and lk.error:
             out.append(Resolution(p.address, p.type, LOOKUP_ERROR, source=f"lookup:{src}", note=lk.error))
+        elif len(cands) == 1 and lk.weak:
+            out.append(Resolution(p.address, p.type, NEEDS_CONFIRMATION, candidates=cands, source=f"lookup:{src}",
+                                  note=f"matched on {lk.evidence}"))
         elif len(cands) == 1:
-            out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}"))
+            out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}",
+                                  note=f"matched on {lk.evidence}" if lk.evidence else ""))
         elif cands:
             out.append(Resolution(p.address, p.type, AMBIGUOUS, candidates=cands, source=f"lookup:{src}",
-                                  note=f"{len(cands)} matching objects; pass the right one with --ids"))
+                                  note=f"{len(cands)} matching objects; pass the right one with --ids"
+                                  + (f" (matched on {lk.evidence})" if lk.evidence else "")))
         else:
             w = waiting_on(p)
             note = f"waiting on unknown values: {', '.join(w)}" if w else "no rule or lookup matched"
             out.append(Resolution(p.address, p.type, UNRESOLVED, note=note))
     return out
+
+
+def reject_duplicates(res: list[Resolution], imported: dict[str, str]) -> None:
+    """One object can't be managed at two addresses. If an ID resolves for more than one address of
+    the same type (in this round, or already imported), none of them is imported."""
+    from . import addr as A
+
+    taken: dict[tuple[str, str], list[str]] = {}
+    for a, i in imported.items():
+        pa = A.try_parse(a)
+        if pa:
+            taken.setdefault((pa.type, i), []).append(a)
+    groups: dict[tuple[str, str], list[Resolution]] = {}
+    for r in res:
+        if r.status == RESOLVED and r.id:
+            groups.setdefault((r.type, r.id), []).append(r)
+    for key, rs in groups.items():
+        others = taken.get(key, [])
+        if len(rs) + len(others) < 2:
+            continue
+        for r in rs:
+            rest = sorted({x.address for x in rs if x is not r} | set(others))
+            r.status, r.candidates, r.id = DUPLICATE, [r.id], None
+            r.note = f"the same ID also resolved for {', '.join(rest)}; one object can't be managed at two addresses"

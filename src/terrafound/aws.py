@@ -25,8 +25,13 @@ except ImportError:  # pragma: no cover
 
 @dataclass
 class Lookup:
+    """`weak` means the match isn't unique by construction (tags only, or a parent ID that isn't
+    known yet), so objects owned by something else can match. Weak matches are never imported."""
+
     candidates: list[str] = field(default_factory=list)
     error: str = ""
+    weak: bool = False
+    evidence: str = ""
 
 
 class Aws:
@@ -76,9 +81,11 @@ class Aws:
             if fn:
                 got = fn(self, v, region, p, idx)
                 if got:
-                    return Lookup(sorted(set(got)))
+                    why = _weak_reason(p.type, v)
+                    return Lookup(sorted(set(got)), weak=bool(why), evidence=why or MATCHED_ON.get(p.type, ""))
             if p.type in TAGGED:
-                return Lookup(sorted(set(self.by_tags(p.type, v, region))))
+                got = sorted(set(self.by_tags(p.type, v, region)))
+                return Lookup(got, weak=True, evidence="tags only: " + _tags_txt(v)) if got else Lookup()
         except (ClientError, BotoCoreError) as e:
             log.debug(f"lookup {p.address}: {e}")
             return Lookup(error=f"aws lookup failed: {describe_error(e)}")
@@ -137,6 +144,52 @@ def describe_error(e: Exception) -> str:
         op = getattr(e, "operation_name", "")
         return f"{err.get('Code', 'error')} on {op}: {err.get('Message', '')}".strip(": ")
     return str(e)
+
+
+# What each non-weak lookup matched on, for the report.
+MATCHED_ON = {
+    "aws_secretsmanager_secret": "secret name",
+    "aws_secretsmanager_secret_version": "secret ID (AWSCURRENT version)",
+    "aws_kms_key": "the alias that targets it",
+    "aws_vpc": "CIDR block and tags",
+    "aws_subnet": "VPC ID and CIDR block",
+    "aws_internet_gateway": "attached VPC ID",
+    "aws_route_table": "VPC ID and resource tags",
+    "aws_nat_gateway": "subnet ID",
+    "aws_eip_association": "allocation ID",
+    "aws_security_group": "group name and VPC ID",
+    "aws_vpc_endpoint": "VPC ID and service name",
+    "aws_flow_log": "resource ID",
+    "aws_acm_certificate": "domain name and SANs",
+    "aws_sqs_queue": "queue name",
+    "aws_route53_zone": "zone name and visibility",
+    "aws_lb": "name",
+    "aws_alb": "name",
+    "aws_lb_target_group": "name",
+    "aws_alb_target_group": "name",
+    "aws_lb_listener": "load balancer ARN and port",
+    "aws_rds_cluster_instance": "cluster membership",
+}
+
+
+def _tags_txt(v: V) -> str:
+    tags = v["tags_all"] or v["tags"] or {}
+    return ", ".join(f"{k}={val}" for k, val in sorted(tags.items()) if isinstance(val, str)) or "(none)"
+
+
+def _weak_reason(type_: str, v: V) -> str:
+    unknown_tags = any(isinstance(v.unknown.get(k), dict) and any(v.unknown[k].values()) for k in ("tags", "tags_all"))
+    if type_ in ("aws_instance", "aws_eip"):
+        return "tags only: " + _tags_txt(v) + (" (some tag values unknown)" if unknown_tags else "")
+    if type_ == "aws_vpc" and not v["cidr_block"]:
+        return "tags only: " + _tags_txt(v)
+    if type_ == "aws_route_table" and not v["tags"]:
+        return "VPC ID only (no resource tags; default tags are shared by every resource)"
+    if type_ == "aws_security_group" and not v["vpc_id"]:
+        return "group name only (VPC ID not known yet)"
+    if unknown_tags and type_ in TAGGED:
+        return "tags, some of them unknown: " + _tags_txt(v)
+    return ""
 
 
 def _f(name: str, *values: object) -> dict:

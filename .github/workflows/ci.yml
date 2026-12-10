@@ -30,6 +30,7 @@ jobs:
         include:
           - tf: terraform
             args: --import-only
+            ids_for: aws_subnet.private
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -47,3 +48,4 @@ jobs:
       - run: tests/e2e/run.sh ${{ matrix.tf }}
         env:
           TERRAFOUND_ARGS: ${{ matrix.args }}
+          E2E_IDS_FOR: ${{ matrix.ids_for }}

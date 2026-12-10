@@ -6,6 +6,7 @@ from terrafound.aws import Lookup
 from terrafound.other import Others
 from terrafound.plan import Pending, PlanIndex
 from terrafound.resolve import AMBIGUOUS, LOOKUP_ERROR, RESOLVED, resolve
+from terrafound.rules import V
 
 
 def pending(address, type_, after, provider="registry.terraform.io/hashicorp/aws"):
@@ -50,3 +51,41 @@ def test_datadog_403_names_the_missing_scope(monkeypatch):
     got = Others().lookup("datadog_monitor", {"name": "cpu"}, {})
     assert got.candidates == []
     assert got.error == "datadog lookup failed: 403 Forbidden (the application key needs the monitors_read scope)"
+
+
+def test_tag_only_and_parentless_lookups_are_weak():
+    from terrafound.aws import _weak_reason
+
+    assert _weak_reason("aws_instance", V({"tags": {"Name": "web"}}))
+    assert _weak_reason("aws_vpc", V({"tags": {"Name": "main"}}))
+    assert not _weak_reason("aws_vpc", V({"cidr_block": "10.0.0.0/16", "tags": {"Name": "main"}}))
+    assert _weak_reason("aws_route_table", V({"vpc_id": "vpc-1", "tags_all": {"env": "prod"}}))
+    assert not _weak_reason("aws_route_table", V({"vpc_id": "vpc-1", "tags": {"Name": "private"}}))
+    assert _weak_reason("aws_security_group", V({"name": "app"}, {"vpc_id": True}))
+    assert not _weak_reason("aws_security_group", V({"name": "app", "vpc_id": "vpc-1"}))
+    assert _weak_reason("aws_kms_key", V({"tags": {"a": "b"}}, {"tags_all": {"c": True}}))
+
+
+def test_weak_single_match_needs_confirmation():
+    from terrafound.resolve import NEEDS_CONFIRMATION
+
+    r = one(pending("aws_instance.web", "aws_instance", {}), aws=FakeAws(Lookup(["i-1"], weak=True, evidence="tags only: Name=web")))
+    assert (r.status, r.id, r.candidates) == (NEEDS_CONFIRMATION, None, ["i-1"])
+
+
+def test_same_id_for_two_addresses_is_rejected():
+    from terrafound.resolve import DUPLICATE, reject_duplicates
+
+    res = resolve([pending("aws_route_table.a", "aws_route_table", {}), pending("aws_route_table.b", "aws_route_table", {})],
+                  PlanIndex(raw={}), {}, None, aws=FakeAws(Lookup(["rtb-1"])))
+    reject_duplicates(res, {})
+    assert [r.status for r in res] == [DUPLICATE, DUPLICATE]
+    assert "aws_route_table.b" in res[0].note
+
+
+def test_id_already_imported_elsewhere_is_rejected():
+    from terrafound.resolve import DUPLICATE, reject_duplicates
+
+    res = resolve([pending("aws_iam_role.b", "aws_iam_role", {"name": "app"})], PlanIndex(raw={}), {}, None)
+    reject_duplicates(res, {"aws_iam_role.a": "app"})
+    assert res[0].status == DUPLICATE

@@ -54,6 +54,7 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         "delete": summary["delete"],
         "variables": variables or {},
         "local_values": {a: {"recovered": bool(v[0]), "note": v[1]} for a, v in local.items()},
+        "resolutions": [r.to_json() for _, r in sorted(resolutions.items())],
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
 
@@ -129,6 +130,11 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
                 lines.append(f"- `{name}`: recovered from {', '.join(f'`{w}`' for w in v['from'][:3])}")
             else:
                 lines.append(f"- `{name}`: **not recovered**. {v.get('note', '')}. Pass it with `--var` or `--var-file`.")
+        lines.append("")
+    looked_up = [(a, r) for a, r in sorted(resolutions.items()) if a in imported and r.source.startswith("lookup:")]
+    if looked_up:
+        lines += ["## Found by lookup", "", "| Address | ID | Matched on |", "|---|---|---|"]
+        lines += [f"| `{a}` | `{imported[a]}` | {r.note.removeprefix('matched on ') or r.source} |" for a, r in looked_up]
         lines.append("")
     lines += [
         "## Next steps",
