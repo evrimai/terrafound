@@ -45,10 +45,14 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     aws = None
     account = None
     if not ns.no_aws:
-        from .aws import Aws
+        from .aws import Aws, BotoCoreError, ClientError, describe_error
 
-        aws = Aws(profile=ns.profile, default_region=ns.region)
-        account = aws.identity()
+        try:
+            aws = Aws(profile=ns.profile, default_region=ns.region)
+            account = aws.identity()
+        except (BotoCoreError, ClientError) as e:
+            log.warn(f"can't call AWS STS ({describe_error(e)}). Check credentials, --profile and --region, or pass --no-aws.")
+            return 2
         log.info(f"AWS account {account[0]} ({aws.default_region})")
         if ns.profile:
             tf.extra_env["AWS_PROFILE"] = ns.profile
@@ -63,7 +67,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.info(f"harvested {len(harvested)} address/ID pairs from {len(ns.source or []) + len(ns.ids or [])} files")
 
     tf.init()
-    var_sentinels = {} if ns.no_probe_vars else _sentinel_missing_vars(tf, out)
+    var_sentinels, plan_err = ({}, None) if ns.no_probe_vars else _sentinel_missing_vars(tf, out)
     resolutions: dict[str, Resolution] = {}
     sources: dict[str, str] = {}
     imported: dict[str, str] = {}
@@ -75,6 +79,9 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.info(f"round {rnd}: planning against current state")
         planfile = out / f"round{rnd}.tfplan"
         try:
+            if plan_err is not None:
+                e, plan_err = plan_err, None
+                raise e
             tf.plan(planfile)
         except TerraformError as e:
             if rnd > 1:
@@ -208,16 +215,20 @@ def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: d
 _MISSING_VAR = re.compile(r'variable "([^"]+)"')
 
 
-def _sentinel_missing_vars(tf: Terraform, out: Path) -> dict[str, str]:
+def _sentinel_missing_vars(tf: Terraform, out: Path) -> tuple[dict[str, str], TerraformError | None]:
     """Required root variables with no value (typically HCP Terraform workspace variables that are
     gone with the workspace) get a sentinel value, so the plan runs and the real value can be read
-    back later from whatever resource it was written to."""
+    back later from whatever resource it was written to. Also returns the plan error, if the plan
+    fails for any other reason."""
     sentinels: dict[str, str] = {}
+    err = None
     for _ in range(3):
         try:
             tf.plan(out / "vars-check.tfplan", refresh=False)
+            err = None
             break
         except TerraformError as e:
+            err = e
             missing = [m.group(1) for d in e.diagnostics if "No value for required variable" in d.summary
                        for m in [_MISSING_VAR.search(d.detail)] if m]
             if not missing:
@@ -229,7 +240,7 @@ def _sentinel_missing_vars(tf: Terraform, out: Path) -> dict[str, str]:
                 tf.var_args.append(f"-var={name}={sentinels[name]}")
     if sentinels:
         log.info(f"{len(sentinels)} required variables have no value; probing for them: {', '.join(sorted(sentinels))}")
-    return sentinels
+    return sentinels, err
 
 
 def _recover_vars(tf: Terraform, out: Path, sentinels: dict[str, str]) -> dict:

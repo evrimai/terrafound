@@ -16,6 +16,7 @@ UNRECOVERABLE_S = "unrecoverable"
 LOCAL_VALUE = "local_value"
 MISSING = "missing_remote"
 FAILED = "import_failed"
+LOOKUP_ERROR = "lookup_failed"
 
 
 @dataclass
@@ -73,14 +74,16 @@ def resolve(
         if rid and rid not in bad:
             out.append(Resolution(p.address, p.type, RESOLVED, rid, "rule"))
             continue
-        cands: list[str] = []
+        lk = None
         src = ""
         if aws is not None and p.provider_short == "aws":
-            cands, src = aws.lookup(p, idx), "aws"
+            lk, src = aws.lookup(p, idx), "aws"
         elif others is not None:
-            cands, src = others.lookup(p.type, p.after, p.after_unknown), p.provider_short
-        cands = [c for c in cands if c not in bad]
-        if len(cands) == 1:
+            lk, src = others.lookup(p.type, p.after, p.after_unknown), p.provider_short
+        cands = [c for c in (lk.candidates if lk else []) if c not in bad]
+        if lk and lk.error:
+            out.append(Resolution(p.address, p.type, LOOKUP_ERROR, source=f"lookup:{src}", note=lk.error))
+        elif len(cands) == 1:
             out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}"))
         elif cands:
             out.append(Resolution(p.address, p.type, AMBIGUOUS, candidates=cands, source=f"lookup:{src}",

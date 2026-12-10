@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import log
+from .aws import Lookup
 from .rules import V
+
+# Datadog application key scopes each lookup needs.
+DD_SCOPES = {"datadog_monitor": "monitors_read", "datadog_dashboard": "dashboards_read",
+             "datadog_synthetics_test": "synthetics_read"}
 
 
 def _get(url: str, headers: dict[str, str]) -> object:
@@ -38,16 +43,22 @@ class Others:
                     return self.vars[ref[4:]]
         return None
 
-    def lookup(self, type_: str, values: dict, unknown: dict) -> list[str]:
+    def lookup(self, type_: str, values: dict, unknown: dict) -> Lookup:
         v = V(values, unknown)
+        provider = type_.split("_", 1)[0]
         try:
             if type_.startswith("datadog_"):
-                return self._datadog(type_, v)
+                return Lookup(self._datadog(type_, v))
             if type_.startswith("vercel_"):
-                return self._vercel(type_, v)
-        except Exception as e:  # noqa: BLE001 - lookups are best effort
-            log.debug(f"lookup {type_}: {e}")
-        return []
+                return Lookup(self._vercel(type_, v))
+        except urllib.error.HTTPError as e:
+            hint = ""
+            if e.code == 403 and type_ in DD_SCOPES:
+                hint = f" (the application key needs the {DD_SCOPES[type_]} scope)"
+            return Lookup(error=f"{provider} lookup failed: {e.code} {e.reason}{hint}")
+        except Exception as e:  # noqa: BLE001 - report any lookup failure instead of guessing
+            return Lookup(error=f"{provider} lookup failed: {e}")
+        return Lookup()
 
     # Datadog
     def _dd(self, path: str) -> object:

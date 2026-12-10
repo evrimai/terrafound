@@ -6,6 +6,7 @@ import IDs: one means resolved, several means ambiguous (the agent or the user p
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 from . import log
@@ -20,6 +21,12 @@ try:
 except ImportError:  # pragma: no cover
     boto3 = None  # type: ignore[assignment]
     BotoCoreError = ClientError = Exception  # type: ignore[assignment,misc]
+
+
+@dataclass
+class Lookup:
+    candidates: list[str] = field(default_factory=list)
+    error: str = ""
 
 
 class Aws:
@@ -61,7 +68,7 @@ class Aws:
         self._cache[ck] = out
         return out
 
-    def lookup(self, p: "Pending", idx: "PlanIndex") -> list[str]:
+    def lookup(self, p: "Pending", idx: "PlanIndex") -> Lookup:
         fn = LOOKUPS.get(p.type)
         v = V(p.after, p.after_unknown)
         region = p.region or self.default_region
@@ -69,12 +76,13 @@ class Aws:
             if fn:
                 got = fn(self, v, region, p, idx)
                 if got:
-                    return sorted(set(got))
+                    return Lookup(sorted(set(got)))
             if p.type in TAGGED:
-                return sorted(set(self.by_tags(p.type, v, region)))
+                return Lookup(sorted(set(self.by_tags(p.type, v, region))))
         except (ClientError, BotoCoreError) as e:
             log.debug(f"lookup {p.address}: {e}")
-        return []
+            return Lookup(error=f"aws lookup failed: {describe_error(e)}")
+        return Lookup()
 
     def by_tags(self, type_: str, v: V, region: str) -> list[str]:
         tags = v["tags_all"] or v["tags"]
@@ -121,6 +129,14 @@ TAGGED: dict[str, tuple[str, Callable[[str], str]]] = {
     "aws_efs_file_system": ("elasticfilesystem:file-system", _last),
     "aws_backup_plan": ("backup:backup-plan", lambda a: a.rsplit(":", 1)[-1]),
 }
+
+
+def describe_error(e: Exception) -> str:
+    if isinstance(e, ClientError):
+        err = e.response.get("Error", {})
+        op = getattr(e, "operation_name", "")
+        return f"{err.get('Code', 'error')} on {op}: {err.get('Message', '')}".strip(": ")
+    return str(e)
 
 
 def _f(name: str, *values: object) -> dict:
