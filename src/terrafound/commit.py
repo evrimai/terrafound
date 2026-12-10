@@ -9,6 +9,7 @@ through `terraform import` instead, which also only writes state.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from . import addr as A
@@ -126,8 +127,17 @@ def commit(tf: Terraform, pairs: dict[str, str], in_config: set[str] | None = No
     return res
 
 
+_CONFIG_ERRORS = ("Invalid for_each argument", "Invalid count argument", "Invalid index")
+_AT = re.compile(r"on (\S+) line (\d+)")
+
+
 def _short_error(out: str) -> str:
     lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith(("│ ", "╷", "╵"))]
     err = [ln for ln in out.splitlines() if "Error:" in ln]
     text = (err[0].split("Error:", 1)[1].strip() if err else (lines[-1] if lines else out)).strip()
+    if any(c in text for c in _CONFIG_ERRORS):
+        m = _AT.search(out)
+        where = f" at {m.group(1)}:{m.group(2)}" if m else ""
+        return (f"{text}{where}: `terraform import` evaluates the whole configuration and can't handle this; "
+                "run without --import-only, which imports through a plan")[:400]
     return text[:300]
