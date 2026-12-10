@@ -1,7 +1,6 @@
 """Thin wrapper around the terraform / tofu binary.
 
-terrafound never runs `apply` on anything except a saved plan that `commit.py` has checked
-contains only no-op imports, and otherwise only uses `plan`, `show`, `import` and `state`.
+terrafound never runs `apply`. It only uses `init`, `plan`, `show`, `import` and `state`.
 """
 
 from __future__ import annotations
@@ -10,6 +9,8 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -130,8 +131,39 @@ class Terraform:
         p = self.run(["show", "-json", str(planfile)])
         return json.loads(p.stdout)
 
-    def apply_plan(self, planfile: Path) -> None:
-        self.run(["apply", "-input=false", "-no-color", "-lock=false", str(planfile)])
+    def plan_state(self, planfile: Path) -> dict | None:
+        """The prior state stored in a saved plan. It includes the objects that the plan's
+        `import {}` blocks read, exactly as `apply` would write them. None if the plan file
+        can't be read (for example, an encrypted OpenTofu plan)."""
+        try:
+            with zipfile.ZipFile(planfile) as z:
+                st = json.loads(z.read("tfstate"))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            return None
+        return st if isinstance(st, dict) and st.get("version") == 4 else None
+
+    def merge_instances(self, src: dict, addresses: set[str]) -> set[str]:
+        """Copy the managed instances at `addresses` from state `src` into our state file."""
+        st = self.read_state() or {
+            "version": 4,
+            "terraform_version": src.get("terraform_version", ""),
+            "serial": 0,
+            "lineage": str(uuid.uuid4()),
+            "outputs": {},
+            "resources": [],
+        }
+        wanted = {a: v for a, v in state_instances(src).items() if a in addresses}
+        for r_src, inst in wanted.values():
+            ident = (r_src.get("module"), r_src["mode"], r_src["type"], r_src["name"])
+            r = next((x for x in st["resources"]
+                      if (x.get("module"), x["mode"], x["type"], x["name"]) == ident), None)
+            if r is None:
+                r = {k: v for k, v in r_src.items() if k != "instances"} | {"instances": []}
+                st["resources"].append(r)
+            r["instances"] = [i for i in r["instances"] if i.get("index_key") != inst.get("index_key")] + [inst]
+        if wanted:
+            self.write_state(st)
+        return set(wanted)
 
     def import_cli(self, address: str, import_id: str) -> tuple[bool, str]:
         p = self.run(
@@ -139,8 +171,9 @@ class Terraform:
         )
         return p.returncode == 0, (p.stderr or p.stdout).strip()
 
-    def state_rm(self, address: str) -> None:
-        self.run(["state", "rm", "-lock=false", address], check=False)
+    def state_rm(self, *addresses: str) -> None:
+        if addresses:
+            self.run(["state", "rm", "-lock=false", *addresses], check=False)
 
     def read_state(self) -> dict | None:
         if not self.state_path.exists():

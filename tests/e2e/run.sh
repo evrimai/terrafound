@@ -11,6 +11,9 @@ PY=${PY:-$REPO/.venv/bin/python}
 WORK=${WORK:-$(mktemp -d)}; mkdir -p "$WORK"; rm -rf "$WORK/orig" "$WORK/lost" "$WORK/out"
 PORT=${MOTO_PORT:-5555}
 
+# Terraform exports OpenTelemetry traces when this is set and waits on an unreachable collector.
+unset OTEL_TRACES_EXPORTER
+export CHECKPOINT_DISABLE=1
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 export AWS_ENDPOINT_URL="http://localhost:$PORT"
 
@@ -38,6 +41,7 @@ cat "$WORK/out/report.md"
 
 "$PY" - "$WORK/orig/terraform.tfstate" "$WORK/out/terraform.tfstate" "$WORK/out/report.json" <<'EOF'
 import json, sys
+from terrafound.rules import STATE_ID_NOT_IMPORTABLE, Ctx, rule_id
 def ids(p):
     st = json.load(open(p))
     out = {}
@@ -49,7 +53,11 @@ def ids(p):
             k = i.get("index_key")
             key = "" if k is None else (f"[{k}]" if isinstance(k, int) else f'["{k}"]')
             a = i["attributes"]
-            out[f"{pre}{r['type']}.{r['name']}{key}"] = a.get("result") or a.get("b64_url") or a.get("id")
+            # Some types store a random synthetic `id` that no import can reproduce; compare
+            # the import ID instead, which names the same remote object.
+            synthetic = r["type"] in STATE_ID_NOT_IMPORTABLE and not r["type"].startswith("random_")
+            rid = rule_id(r["type"], a, None, Ctx(account_id=None)) if synthetic else None
+            out[f"{pre}{r['type']}.{r['name']}{key}"] = rid or a.get("result") or a.get("b64_url") or a.get("id")
     return out
 orig, new = ids(sys.argv[1]), ids(sys.argv[2])
 rep = json.load(open(sys.argv[3]))

@@ -34,9 +34,9 @@ few lookups.
      bucket name, a role name, or `role/policy_arn`).
    - Read-only AWS API calls, like finding a subnet by VPC and CIDR or a KMS key by alias. A few
      Datadog and Vercel resource types are also covered.
-3. Imports the IDs it found. It writes them as `import {}` blocks and generates a single plan,
-   applying that plan only if every entry in it is a no-op import. Any resource that would also
-   change falls back to `terraform import`, which updates state and nothing else.
+3. Imports the IDs it found. It writes them as `import {}` blocks and generates a single plan.
+   The saved plan holds each imported object as Terraform read it, and terrafound copies those
+   into the new state file. The plan is never applied.
 4. Plans again. Importing parent resources unlocks child IDs (a subnet needs its VPC ID first).
    This repeats until a pass finds nothing new.
 5. Recovers values that only exist in state. A `random_password` has no cloud object behind it,
@@ -54,7 +54,7 @@ deletes it on exit.
 ## Safety
 
 - Only needs read access to your cloud account. Plans, imports, and API lookups are read-only.
-- Never runs `apply` on anything except a saved plan of no-op imports.
+- Never runs `apply`.
 - Does not edit your `.tf` files.
 - `terrafound push` refuses to overwrite an existing S3 object.
 - The new state file and `recovered.tfvars.json` contain secrets. Treat them like your old state.
