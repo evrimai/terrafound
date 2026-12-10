@@ -30,7 +30,7 @@ class Resolution:
     source: str = ""
     candidates: list[str] = field(default_factory=list)
     note: str = ""
-    scope: str = ""  # region and provider configuration; the same ID in two scopes is two objects
+    scope: str = ""  # region; the same ID in two regions is two objects
 
     def to_json(self) -> dict:
         d = {"address": self.address, "type": self.type, "status": self.status}
@@ -49,7 +49,8 @@ def waiting_on(p: Pending) -> list[str]:
 
 
 def scope_of(p: Pending) -> str:
-    return f"{p.region or ''}|{(p.config or {}).get('provider_config_key', '')}"
+    # Lookups run in one AWS session, so the region is what separates objects with the same ID.
+    return p.region or ""
 
 
 def resolve(
@@ -114,7 +115,7 @@ def resolve(
 
 def reject_duplicates(res: list[Resolution], imported: dict[str, str], scopes: dict[str, str]) -> None:
     """One object can't be managed at two addresses. If an ID resolves for more than one address of
-    the same type in the same region and provider configuration (in this round, or already imported),
+    the same type in the same region (in this round, or already imported),
     none of them is imported. IDs you pass with --ids are trusted as given. `scopes` maps already
     imported addresses to their scope."""
     from . import addr as A
