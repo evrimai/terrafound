@@ -120,6 +120,9 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             break
         result = commit(tf, todo, idx, force_cli=set(cfg_imports))
         imported.update(result.imported)
+        from .stateonly import patch
+
+        patch(tf, {p.address: p for p in pending}, set(result.imported))
         for a, why in result.failed.items():
             rejected.setdefault(a, set()).add(todo[a])
             r = resolutions.get(a)
