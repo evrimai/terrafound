@@ -82,7 +82,7 @@ class Aws:
                 got = fn(self, v, region, p, idx)
                 if got:
                     why = _weak_reason(p.type, v)
-                    return Lookup(sorted(set(got)), weak=bool(why), evidence=why or MATCHED_ON.get(p.type, ""))
+                    return Lookup(sorted(set(got)), weak=bool(why), evidence=why or _matched_on(p.type, v))
             if p.type in TAGGED:
                 got = sorted(set(self.by_tags(p.type, v, region)))
                 return Lookup(got, weak=True, evidence="tags only: " + _tags_txt(v)) if got else Lookup()
@@ -151,7 +151,6 @@ MATCHED_ON = {
     "aws_secretsmanager_secret": "secret name",
     "aws_secretsmanager_secret_version": "secret ID (AWSCURRENT version)",
     "aws_kms_key": "the alias that targets it",
-    "aws_vpc": "CIDR block and tags",
     "aws_subnet": "VPC ID and CIDR block",
     "aws_internet_gateway": "attached VPC ID",
     "aws_route_table": "VPC ID and resource tags",
@@ -177,12 +176,20 @@ def _tags_txt(v: V) -> str:
     return ", ".join(f"{k}={val}" for k, val in sorted(tags.items()) if isinstance(val, str)) or "(none)"
 
 
+def _matched_on(type_: str, v: V) -> str:
+    if type_ == "aws_vpc":
+        return f"CIDR block {v['cidr_block']} and tags {_tags_txt(v)}"
+    return MATCHED_ON.get(type_, "")
+
+
 def _weak_reason(type_: str, v: V) -> str:
     unknown_tags = any(isinstance(v.unknown.get(k), dict) and any(v.unknown[k].values()) for k in ("tags", "tags_all"))
     if type_ in ("aws_instance", "aws_eip"):
         return "tags only: " + _tags_txt(v) + (" (some tag values unknown)" if unknown_tags else "")
     if type_ == "aws_vpc" and not v["cidr_block"]:
         return "tags only: " + _tags_txt(v)
+    if type_ == "aws_vpc" and not _tag_filters(v):
+        return f"CIDR block {v['cidr_block']} only (no tags)"
     if type_ == "aws_route_table" and not v["tags"]:
         return "VPC ID only (no resource tags; default tags are shared by every resource)"
     if type_ == "aws_security_group" and not v["vpc_id"]:

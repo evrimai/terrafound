@@ -115,7 +115,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             log.info("nothing left to import")
             break
         res = resolve(pending, idx, harvested, account, aws=aws, others=others, rejected=rejected)
-        reject_duplicates(res, imported)
+        reject_duplicates(res, imported, {a: r.scope for a, r in resolutions.items()})
         for r in res:
             if r.status != RESOLVED and r.address in failures:
                 r.status, r.note = FAILED, failures[r.address]

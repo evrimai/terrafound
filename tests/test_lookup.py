@@ -78,7 +78,7 @@ def test_same_id_for_two_addresses_is_rejected():
 
     res = resolve([pending("aws_route_table.a", "aws_route_table", {}), pending("aws_route_table.b", "aws_route_table", {})],
                   PlanIndex(raw={}), {}, None, aws=FakeAws(Lookup(["rtb-1"])))
-    reject_duplicates(res, {})
+    reject_duplicates(res, {}, {})
     assert [r.status for r in res] == [DUPLICATE, DUPLICATE]
     assert "aws_route_table.b" in res[0].note
 
@@ -87,5 +87,36 @@ def test_id_already_imported_elsewhere_is_rejected():
     from terrafound.resolve import DUPLICATE, reject_duplicates
 
     res = resolve([pending("aws_iam_role.b", "aws_iam_role", {"name": "app"})], PlanIndex(raw={}), {}, None)
-    reject_duplicates(res, {"aws_iam_role.a": "app"})
+    reject_duplicates(res, {"aws_iam_role.a": "app"}, {"aws_iam_role.a": res[0].scope})
     assert res[0].status == DUPLICATE
+
+
+def test_same_name_in_two_regions_is_not_a_duplicate():
+    from terrafound.resolve import reject_duplicates
+
+    east = pending("aws_cloudwatch_log_group.east", "aws_cloudwatch_log_group", {"name": "/app/api"})
+    west = pending("aws_cloudwatch_log_group.west", "aws_cloudwatch_log_group", {"name": "/app/api"})
+    west.region = "us-west-2"
+    res = resolve([east, west], PlanIndex(raw={}), {}, None)
+    reject_duplicates(res, {}, {})
+    assert [r.status for r in res] == [RESOLVED, RESOLVED]
+
+
+def test_ids_entries_skip_the_duplicate_check():
+    from terrafound.harvest import Harvested
+    from terrafound.resolve import reject_duplicates
+
+    ps = [pending("aws_route_table.a", "aws_route_table", {}), pending("aws_route_table.b", "aws_route_table", {})]
+    h = {p.address: Harvested(p.address, "rtb-1", "ids:ids.txt:1", True) for p in ps}
+    res = resolve(ps, PlanIndex(raw={}), h, None)
+    reject_duplicates(res, {}, {})
+    assert [r.status for r in res] == [RESOLVED, RESOLVED]
+
+
+def test_untagged_vpc_on_cidr_alone_is_weak():
+    from terrafound.aws import _matched_on, _weak_reason
+
+    assert _weak_reason("aws_vpc", V({"cidr_block": "10.0.0.0/16"})) == "CIDR block 10.0.0.0/16 only (no tags)"
+    v = V({"cidr_block": "10.0.0.0/16", "tags": {"Name": "main"}})
+    assert not _weak_reason("aws_vpc", v)
+    assert _matched_on("aws_vpc", v) == "CIDR block 10.0.0.0/16 and tags Name=main"
