@@ -18,6 +18,7 @@ from . import log
 
 OVERRIDE_FILE = "terrafound_override.tf"
 IMPORTS_FILE = "terrafound_imports.tf"
+OUTPUTS_OVERRIDE_FILE = "terrafound_outputs_override.tf"
 
 
 class TerraformError(RuntimeError):
@@ -51,6 +52,7 @@ class Terraform:
     var_args: list[str] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
     parallelism: int = 20
+    root_outputs: list[str] = field(default_factory=list)
     import_only: bool = False
 
     def __post_init__(self) -> None:
@@ -94,7 +96,7 @@ class Terraform:
         )
 
     def cleanup(self) -> None:
-        for p in (self.override_path, self.imports_path):
+        for p in (self.override_path, self.imports_path, self.root / OUTPUTS_OVERRIDE_FILE):
             if p.exists():
                 p.unlink()
 
@@ -169,9 +171,19 @@ class Terraform:
         return set(wanted)
 
     def import_cli(self, address: str, import_id: str) -> tuple[bool, str]:
-        p = self.run(
-            ["import", "-input=false", "-no-color", "-lock=false", *self.var_args, address, import_id], check=False
-        )
+        # `import` evaluates root outputs, which can index into resources that aren't in state yet.
+        # Outputs never affect what `import` writes, so blank them while it runs.
+        out_override = self.root / OUTPUTS_OVERRIDE_FILE
+        if self.root_outputs:
+            out_override.write_text("# Written by terrafound; removed when it exits.\n" + "".join(
+                f'output "{n}" {{\n  value = null\n}}\n' for n in self.root_outputs))
+        try:
+            p = self.run(
+                ["import", "-input=false", "-no-color", "-lock=false", *self.var_args, address, import_id], check=False
+            )
+        finally:
+            if out_override.exists():
+                out_override.unlink()
         return p.returncode == 0, (p.stderr or p.stdout).strip()
 
     def state_rm(self, *addresses: str) -> None:

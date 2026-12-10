@@ -73,6 +73,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     imported: dict[str, str] = {}
     rejected: dict[str, set[str]] = {}
     failures: dict[str, str] = {}
+    attempted = 0
     idx: PlanIndex | None = None
 
     for rnd in range(1, ns.rounds + 1):
@@ -97,6 +98,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             else:
                 return 2
         idx = PlanIndex.load(tf.show(planfile), default_region=aws.default_region if aws else ns.region)
+        tf.root_outputs = sorted(((idx.raw.get("configuration") or {}).get("root_module") or {}).get("outputs") or {})
 
         others = None
         if not ns.no_other_lookups:
@@ -137,6 +139,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         if not todo:
             break
         result = commit(tf, todo, in_config=set(cfg_imports))
+        attempted += len(todo)
         imported.update(result.imported)
         from .stateonly import patch
 
@@ -179,7 +182,11 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
     log.info(f"done: {len(imported)} imported; final plan {fp['create']} create, {fp['update']} update, "
-             f"{fp['replace']} replace, {fp['delete']} destroy; {n_open} decisions open. Report: {md}")
+             f"{fp['replace']} replace, {fp['delete']} destroy; {n_open} decision{'' if n_open == 1 else 's'} open. "
+             f"Report: {md}")
+    if attempted and not imported:
+        log.warn(f"all {attempted} imports failed; see the import_failed entries in {md}")
+        return EXIT_NOTHING_IMPORTED
     if n_open:
         return EXIT_DECISIONS
     return 0 if not (fp["replace"] or fp["delete"]) else 3
@@ -211,6 +218,8 @@ def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: d
     except TerraformError as e:
         return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources)
 
+
+EXIT_NOTHING_IMPORTED = 5
 
 _MISSING_VAR = re.compile(r'variable "([^"]+)"')
 
