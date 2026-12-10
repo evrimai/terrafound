@@ -188,7 +188,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         return 1
     summary = summarize(final)
     decisions = collect(final, local, var_report, var_sentinels, resolutions)
-    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions)
+    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions, tf.state_edits)
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
     log.info(f"done: {len(imported)} imported; final plan {fp['create']} create, {fp['update']} update, "

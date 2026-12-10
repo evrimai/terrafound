@@ -182,6 +182,8 @@ def patch_inputs(tf: Terraform, p: Pending) -> None:
     attrs = inst[1].setdefault("attributes", {})
     for k in INPUT_ATTRS.get(p.type, []):
         if k in p.after and not p.after_unknown.get(k):
+            if attrs.get(k) != p.after[k]:
+                tf.state_edits.setdefault(p.address, set()).add(k)
             attrs[k] = p.after[k]
     if p.type in ("random_password", "random_string") and "numeric" in attrs:
         attrs["number"] = attrs["numeric"]

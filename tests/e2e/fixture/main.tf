@@ -116,6 +116,8 @@ resource "aws_sns_topic" "alerts" {
 
 resource "aws_sqs_queue" "jobs" {
   name = "e2e-jobs"
+  # repeats a default_tags key
+  tags = { env = "e2e", team = "jobs" }
 }
 
 resource "random_password" "api" {

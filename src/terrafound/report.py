@@ -39,7 +39,7 @@ def summarize(plan: dict) -> dict:
 
 def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], local: dict, imported: dict[str, str],
           sources: dict[str, str], tf_bin: str, variables: dict | None = None,
-          decisions: list[Decision] | None = None) -> Path:
+          decisions: list[Decision] | None = None, state_edits: dict[str, set[str]] | None = None) -> Path:
     by_addr = resolutions
     decisions = decisions or []
     report = {
@@ -55,6 +55,7 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         "variables": variables or {},
         "local_values": {a: {"recovered": bool(v[0]), "note": v[1]} for a, v in local.items()},
         "resolutions": [r.to_json() for _, r in sorted(resolutions.items())],
+        "state_edits": {a: sorted(v) for a, v in sorted((state_edits or {}).items())},
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
 
@@ -135,6 +136,13 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
     if looked_up:
         lines += ["## Found by lookup", "", "| Address | ID | Matched on |", "|---|---|---|"]
         lines += [f"| `{a}` | `{imported[a]}` | {r.note.removeprefix('matched on ') or r.source} |" for a, r in looked_up]
+        lines.append("")
+    if state_edits:
+        lines += ["## Set in state by terrafound", "",
+                  "`import` can't read these arguments back, so terrafound set them in state to the configured value. "
+                  "They exist only in state (or, for `tags`, the live `tags_all` already matched), so nothing in the "
+                  "cloud changes.", ""]
+        lines += [f"- `{a}`: {', '.join(f'`{k}`' for k in sorted(v))}" for a, v in sorted(state_edits.items())]
         lines.append("")
     lines += [
         "## Next steps",

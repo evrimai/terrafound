@@ -64,6 +64,8 @@ class Terraform:
     extra_env: dict[str, str] = field(default_factory=dict)
     parallelism: int = 20
     root_outputs: list[str] = field(default_factory=list)
+    # address -> attributes terrafound set in state itself, for the report
+    state_edits: dict[str, set[str]] = field(default_factory=dict)
     import_only: bool = False
 
     def __post_init__(self) -> None:
