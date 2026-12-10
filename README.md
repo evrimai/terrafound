@@ -1,17 +1,26 @@
 # terrafound
 
-terrafound rebuilds Terraform or OpenTofu state from your code and your AWS account.
+terrafound rebuilds your Terraform Cloud (HCP Terraform) state from your code and your AWS
+account, so you can move it to your own S3 bucket.
 
-If a state file is lost or stuck in a backend you can't reach (such as HCP Terraform during an
-outage), the resources still exist and your `.tf` files still describe them. Because the state
-file only maps resource addresses to real object IDs, terrafound finds those IDs and imports them
-into a new state file. It writes a report listing every change the next plan still shows.
+If you can't reach your workspaces, your resources still exist and your `.tf` files still describe
+them. The state file only maps resource addresses to real object IDs. terrafound finds those IDs
+and imports them into a new state file. It writes a report listing every change the next plan
+still shows. It works the same for any lost state, and with OpenTofu.
 
 ```sh
-uvx terrafound rebuild ./infra/prod --var-file prod.tfvars --from old-ci-logs/*.txt
+uvx terrafound rebuild ./infra/prod --var-file prod.tfvars
 ```
 
-terrafound currently focuses on AWS. For other providers, it reads IDs from old CI logs and has a few lookups.
+If your runs went through CI (CLI-driven workspaces stream plan output into your CI logs) or you
+have an old state file, pass them with `--from`. They give exact IDs:
+
+```sh
+uvx terrafound rebuild ./infra/prod --var-file prod.tfvars --from ci-logs/*.txt --from old.tfstate
+```
+
+terrafound currently focuses on AWS. For other providers, it uses CI logs, old state files and a
+few lookups.
 
 ## How it works
 
