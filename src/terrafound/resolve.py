@@ -30,6 +30,7 @@ class Resolution:
     source: str = ""
     candidates: list[str] = field(default_factory=list)
     note: str = ""
+    scope: str = ""  # region and provider configuration; the same ID in two scopes is two objects
 
     def to_json(self) -> dict:
         d = {"address": self.address, "type": self.type, "status": self.status}
@@ -45,6 +46,10 @@ class Resolution:
 
 def waiting_on(p: Pending) -> list[str]:
     return sorted(k for k, v in p.after_unknown.items() if v is True and k not in ("id", "arn", "tags_all"))
+
+
+def scope_of(p: Pending) -> str:
+    return f"{p.region or ''}|{(p.config or {}).get('provider_config_key', '')}"
 
 
 def resolve(
@@ -101,23 +106,28 @@ def resolve(
             w = waiting_on(p)
             note = f"waiting on unknown values: {', '.join(w)}" if w else "no rule or lookup matched"
             out.append(Resolution(p.address, p.type, UNRESOLVED, note=note))
+    scope = {p.address: scope_of(p) for p in pending}
+    for r in out:
+        r.scope = scope[r.address]
     return out
 
 
-def reject_duplicates(res: list[Resolution], imported: dict[str, str]) -> None:
+def reject_duplicates(res: list[Resolution], imported: dict[str, str], scopes: dict[str, str]) -> None:
     """One object can't be managed at two addresses. If an ID resolves for more than one address of
-    the same type (in this round, or already imported), none of them is imported."""
+    the same type in the same region and provider configuration (in this round, or already imported),
+    none of them is imported. IDs you pass with --ids are trusted as given. `scopes` maps already
+    imported addresses to their scope."""
     from . import addr as A
 
-    taken: dict[tuple[str, str], list[str]] = {}
+    taken: dict[tuple[str, str, str], list[str]] = {}
     for a, i in imported.items():
         pa = A.try_parse(a)
         if pa:
-            taken.setdefault((pa.type, i), []).append(a)
-    groups: dict[tuple[str, str], list[Resolution]] = {}
+            taken.setdefault((pa.type, scopes.get(a, ""), i), []).append(a)
+    groups: dict[tuple[str, str, str], list[Resolution]] = {}
     for r in res:
-        if r.status == RESOLVED and r.id:
-            groups.setdefault((r.type, r.id), []).append(r)
+        if r.status == RESOLVED and r.id and not r.source.startswith("ids:"):
+            groups.setdefault((r.type, r.scope, r.id), []).append(r)
     for key, rs in groups.items():
         others = taken.get(key, [])
         if len(rs) + len(others) < 2:
@@ -125,4 +135,5 @@ def reject_duplicates(res: list[Resolution], imported: dict[str, str]) -> None:
         for r in rs:
             rest = sorted({x.address for x in rs if x is not r} | set(others))
             r.status, r.candidates, r.id = DUPLICATE, [r.id], None
-            r.note = f"the same ID also resolved for {', '.join(rest)}; one object can't be managed at two addresses"
+            r.note = (f"the same ID also resolved for {', '.join(rest)} in the same region; one object can't be "
+                      "managed at two addresses. If they are different objects, pass the IDs with --ids")
