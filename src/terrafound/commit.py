@@ -1,8 +1,9 @@
 """Write resolved IDs into state without ever changing infrastructure.
 
-Fast path: one plan with `import {}` blocks and `-target`s, applied only if every change in it
-is a no-op import. Anything else (an import that would also update or replace, or a dependency
-that would be created) is moved to the slow path, `terraform import`, which only writes state.
+One plan with `import {}` blocks and `-target`s reads every object. The saved plan's prior state
+holds those objects exactly as `apply` would write them, so we copy them into our state file
+and never apply. If the plan file can't be read, each address goes through `terraform import`
+instead, which also only writes state.
 """
 
 from __future__ import annotations
@@ -12,10 +13,9 @@ from dataclasses import dataclass, field
 
 from . import addr as A
 from . import log
-from .plan import PlanIndex
 from .tf import IMPORTS_FILE, Terraform, TerraformError
 
-MAX_FAST_ATTEMPTS = 8
+MAX_PLAN_ATTEMPTS = 8
 
 
 @dataclass
@@ -55,76 +55,72 @@ def _blame(diags, by_line: dict[int, str], candidates: set[str]) -> dict[str, st
     return bad
 
 
-def commit(tf: Terraform, pairs: dict[str, str], idx: PlanIndex, force_cli: set[str] | None = None) -> CommitResult:
+def commit(tf: Terraform, pairs: dict[str, str], in_config: set[str] | None = None) -> CommitResult:
+    """Import `pairs` (address -> ID) into state. `in_config` are addresses the configuration
+    already imports with its own `import {}` blocks; they are targeted but not written again."""
     res = CommitResult()
-    fast = {a: i for a, i in pairs.items() if a not in (force_cli or set())}
-    cli = {a: i for a, i in pairs.items() if a in (force_cli or set())}
+    in_config = in_config or set()
+    in_state = tf.state_addresses()
+    for a in [a for a in pairs if a in in_state]:
+        res.imported[a] = pairs[a]
+    todo = {a: i for a, i in pairs.items() if a not in in_state}
+    cli: dict[str, str] = {}
     planfile = tf.workdir / "commit.tfplan"
 
-    for _ in range(MAX_FAST_ATTEMPTS):
-        if not fast:
+    for _ in range(MAX_PLAN_ATTEMPTS):
+        if not todo:
             break
-        by_line = write_imports(tf, fast)
+        by_line = write_imports(tf, {a: i for a, i in todo.items() if a not in in_config})
         try:
-            tf.plan(planfile, targets=sorted(fast))
+            tf.plan(planfile, targets=sorted(todo))
         except TerraformError as e:
-            bad = _blame(e.diagnostics, by_line, set(fast))
+            bad = _blame(e.diagnostics, by_line, set(todo))
             if not bad:
                 log.warn("import plan failed and the error names no import; using `import` one by one\n" + str(e))
-                cli.update(fast)
-                fast = {}
+                cli.update({a: i for a, i in todo.items() if a not in in_config})
+                todo = {}
                 break
             for a, why in bad.items():
                 res.failed[a] = why
-                fast.pop(a, None)
+                todo.pop(a, None)
             continue
-
-        plan = tf.show(planfile)
-        dirty: set[str] = set()
-        offenders: set[str] = set()
-        for rc in plan.get("resource_changes", []):
-            if rc.get("mode") != "managed":
-                continue
-            ch = rc.get("change") or {}
-            actions = ch.get("actions", [])
-            if ch.get("importing"):
-                if actions != ["no-op"]:
-                    dirty.add(rc["address"])
-            elif actions not in (["no-op"], ["read"]):
-                offenders.add(rc["address"])
-        for a in dirty & set(fast):
-            cli[a] = fast.pop(a)
-        if offenders:
-            off_keys = {A.parse(o).config_key for o in offenders}
-            moved = [a for a in fast if off_keys & idx.closure(A.parse(a).config_key)]
-            if not moved:
-                moved = list(fast)
-            for a in moved:
-                cli[a] = fast.pop(a)
-        if dirty or offenders:
-            continue
-        tf.apply_plan(planfile)
-        res.imported.update(fast)
-        log.info(f"imported {len(fast)} resources (no-op imports)")
-        fast = {}
+        src = tf.plan_state(planfile)
+        if src is None:
+            log.warn("can't read the state stored in the plan file; using `import` one by one")
+            cli.update({a: i for a, i in todo.items() if a not in in_config})
+            todo = {}
+            break
+        written = tf.merge_instances(src, set(todo))
+        for a, rid in todo.items():
+            if a in written:
+                res.imported[a] = rid
+            else:
+                res.failed[a] = "the import plan did not read this object"
+        log.info(f"imported {len(written)} resources from one plan")
+        todo = {}
         break
-    cli.update(fast)
+    for a, rid in todo.items():
+        res.failed[a] = "import plan kept failing"
 
     if tf.imports_path.exists():
         tf.imports_path.unlink()
     if cli:
         log.info(f"importing {len(cli)} resources one at a time with `import` (state only)")
-    in_state = tf.state_addresses()
-    for a, rid in sorted(cli.items()):
-        if a in in_state:
-            res.imported[a] = rid
-            continue
-        ok, out = tf.import_cli(a, rid)
-        if ok:
-            res.imported[a] = rid
-            res.via_cli.add(a)
-        else:
-            res.failed[a] = _short_error(out)
+    # `import` evaluates the whole configuration, so a `for_each` over a resource that isn't in
+    # state yet fails every import until that resource is in. Retry while a pass makes progress.
+    while cli:
+        failed: dict[str, str] = {}
+        for a, rid in sorted(cli.items()):
+            ok, out = tf.import_cli(a, rid)
+            if ok:
+                res.imported[a] = rid
+                res.via_cli.add(a)
+            else:
+                failed[a] = _short_error(out)
+        if len(failed) == len(cli):
+            res.failed.update(failed)
+            break
+        cli = {a: cli[a] for a in failed}
     return res
 
 

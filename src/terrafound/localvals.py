@@ -5,8 +5,8 @@ an SSM parameter, a Secrets Manager secret, a connection string. We import each 
 recognizable sentinel value, plan, and read the consumers' diffs: wherever the planned value
 contains the sentinel, the live value has the real secret in the same position.
 
-Only `terraform import`, `state rm`, local state edits of the random_* resources, and `plan`
-run here. Nothing is applied.
+Only import plans (or `terraform import`), `state rm`, local state edits of the random_*
+resources, and `plan` run here. Nothing is applied.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from . import log
+from .commit import commit
 from .plan import Pending
 from .tf import Terraform, TerraformError, state_instances
 
@@ -161,6 +162,7 @@ def recover(tf: Terraform, locals_: list[Pending], harvested_ids: dict[str, str]
     """Returns address -> (import id or None, explanation)."""
     out: dict[str, tuple[str | None, str]] = {}
     probes: list[Probe] = []
+    candidates: list[Probe] = []
     for i, p in enumerate(locals_):
         if p.address in harvested_ids:
             continue
@@ -168,11 +170,13 @@ def recover(tf: Terraform, locals_: list[Pending], harvested_ids: dict[str, str]
         if not pr:
             out[p.address] = (None, "no sentinel form for this resource")
             continue
-        ok, err = tf.import_cli(p.address, pr.sentinel)
-        if not ok:
-            out[p.address] = (None, f"sentinel import failed: {err[:200]}")
+        candidates.append(pr)
+    res = commit(tf, {pr.p.address: pr.sentinel for pr in candidates})
+    for pr in candidates:
+        if pr.p.address not in res.imported:
+            out[pr.p.address] = (None, f"sentinel import failed: {res.failed.get(pr.p.address, '')[:200]}")
             continue
-        patch_inputs(tf, p)
+        patch_inputs(tf, pr.p)
         probes.append(pr)
 
     if probes:
@@ -191,29 +195,29 @@ def recover(tf: Terraform, locals_: list[Pending], harvested_ids: dict[str, str]
                 if rid:
                     pr.found.setdefault(rid, set()).update(where)
 
+    tf.state_rm(*(pr.p.address for pr in probes))
+    final: dict[str, str] = {}
+    why: dict[str, str] = {}
     for pr in probes:
-        tf.state_rm(pr.p.address)
         if len(pr.found) == 1:
             rid, where = next(iter(pr.found.items()))
-            ok, err = tf.import_cli(pr.p.address, rid)
-            if ok:
-                patch_inputs(tf, pr.p)
-                out[pr.p.address] = (rid, "recovered from " + ", ".join(sorted(where)))
-            else:
-                out[pr.p.address] = (None, f"import of recovered value failed: {err[:200]}")
+            final[pr.p.address] = rid
+            why[pr.p.address] = "recovered from " + ", ".join(sorted(where))
         elif len(pr.found) > 1:
             out[pr.p.address] = (None, f"consumers disagree on the value ({len(pr.found)} different values)")
         else:
             out[pr.p.address] = (None, "no readable consumer holds this value (write-only arguments such as RDS master_password can't be read back)")
-
+    by_addr = {p.address: p for p in locals_}
     for address, rid in harvested_ids.items():
-        p = next((x for x in locals_ if x.address == address), None)
-        if not p:
-            continue
-        ok, err = tf.import_cli(address, rid)
-        if ok:
-            patch_inputs(tf, p)
-            out[address] = (rid, "from harvested source")
+        if address in by_addr:
+            final[address] = rid
+            why[address] = "from harvested source"
+
+    res = commit(tf, final)
+    for address, rid in final.items():
+        if address in res.imported:
+            patch_inputs(tf, by_addr[address])
+            out[address] = (rid, why[address])
         else:
-            out[address] = (None, f"import failed: {err[:200]}")
+            out[address] = (None, f"import failed: {res.failed.get(address, '')[:200]}")
     return out

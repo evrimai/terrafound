@@ -65,6 +65,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     sources: dict[str, str] = {}
     imported: dict[str, str] = {}
     rejected: dict[str, set[str]] = {}
+    failures: dict[str, str] = {}
     idx: PlanIndex | None = None
 
     for rnd in range(1, ns.rounds + 1):
@@ -95,6 +96,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             break
         res = resolve(pending, idx, harvested, account, aws=aws, others=others, rejected=rejected)
         for r in res:
+            if r.status != RESOLVED and r.address in failures:
+                r.status, r.note = FAILED, failures[r.address]
             resolutions[r.address] = r
         todo = {r.address: r.id for r in res if r.status == RESOLVED and r.id}
         for r in res:
@@ -118,16 +121,17 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             return 0
         if not todo:
             break
-        result = commit(tf, todo, idx, force_cli=set(cfg_imports))
+        result = commit(tf, todo, in_config=set(cfg_imports))
         imported.update(result.imported)
         from .stateonly import patch
 
         patch(tf, {p.address: p for p in pending}, set(result.imported))
         for a, why in result.failed.items():
             rejected.setdefault(a, set()).add(todo[a])
+            failures[a] = f"{todo[a]!r}: {why}"
             r = resolutions.get(a)
             if r:
-                r.status, r.note = FAILED, f"{todo[a]!r}: {why}"
+                r.status, r.note = FAILED, failures[a]
         log.info(f"round {rnd}: imported {len(result.imported)}, failed {len(result.failed)}")
         if not result.imported and not result.failed:
             break
