@@ -112,6 +112,22 @@ class Terraform:
         self.install_override()
         log.info(f"{self.binary} init (local scratch backend in {self.workdir})")
         self.run(["init", "-input=false", "-reconfigure", "-no-color"])
+        self.check_backend()
+
+    def check_backend(self) -> None:
+        """Refuse to go on unless init picked our local scratch backend. Another `*_override.tf` that
+        sorts after ours can set a different backend, and then every write would go to the real state."""
+        try:
+            b = json.loads((self.workdir / "tf-data" / "terraform.tfstate").read_text()).get("backend") or {}
+        except (OSError, ValueError):
+            b = {}
+        path = (b.get("config") or {}).get("path")
+        if b.get("type") != "local" or not path or Path(path).resolve() != self.state_path:
+            self.cleanup()
+            raise SystemExit(
+                f"terrafound: `{self.binary} init` configured backend {b.get('type') or '?'!r} "
+                f"({path or 'no path'}) instead of the local scratch file {self.state_path}. Another override file "
+                "probably sets a backend; move it aside and retry.")
 
     def plan(self, out: Path, targets: list[str] | None = None, refresh: bool = True) -> list[Diagnostic]:
         """Run `plan -json -out=...`. Returns warnings; raises TerraformError with diagnostics on failure."""
