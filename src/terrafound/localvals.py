@@ -1,0 +1,219 @@
+"""Recover values of local-only resources (random_password, random_id, ...) from their consumers.
+
+A random_password has no remote object, so its value has to come from wherever it was written:
+an SSM parameter, a Secrets Manager secret, a connection string. We import each one with a
+recognizable sentinel value, plan, and read the consumers' diffs: wherever the planned value
+contains the sentinel, the live value has the real secret in the same position.
+
+Only `terraform import`, `state rm`, local state edits of the random_* resources, and `plan`
+run here. Nothing is applied.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
+
+from . import log
+from .plan import Pending
+from .tf import Terraform, TerraformError, state_instances
+
+# Config inputs that `import` resets to defaults and that force replacement when they differ.
+INPUT_ATTRS = {
+    "random_password": ["length", "special", "upper", "lower", "numeric", "number", "min_lower", "min_upper",
+                        "min_numeric", "min_special", "override_special", "keepers"],
+    "random_string": ["length", "special", "upper", "lower", "numeric", "number", "min_lower", "min_upper",
+                      "min_numeric", "min_special", "override_special", "keepers"],
+    "random_id": ["byte_length", "keepers", "prefix"],
+    "random_uuid": ["keepers"],
+}
+
+
+@dataclass
+class Probe:
+    p: Pending
+    sentinel: str  # import id
+    forms: dict[str, str] = field(default_factory=dict)  # form name -> string that appears in consumers
+    found: dict[str, set[str]] = field(default_factory=dict)  # import id -> consumer addresses
+
+
+def _sentinel(p: Pending, i: int) -> Probe | None:
+    tag = f"TFND{i:03d}"
+    if p.type in ("random_password", "random_string"):
+        n = int(p.after.get("length") or 0)
+        if n < len(tag) + 4:
+            return None
+        s = (tag + "Zq" * n)[:n]
+        return Probe(p, s, {"raw": s})
+    if p.type == "random_id":
+        n = int(p.after.get("byte_length") or 0)
+        if n < 6:
+            return None
+        raw = (tag.encode() + bytes(range(97, 97 + 26)) * 4)[:n]
+        b64u = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        return Probe(p, b64u, {
+            "b64_url": b64u,
+            "b64_std": base64.b64encode(raw).decode(),
+            "hex": raw.hex(),
+            "dec": str(int.from_bytes(raw, "big")),
+        })
+    if p.type == "random_uuid":
+        s = str(uuid.UUID(int=0xF00D0000 + i))
+        return Probe(p, s, {"raw": s})
+    return None
+
+
+def _to_import_id(probe: Probe, form: str, value: str) -> str | None:
+    if probe.p.type in ("random_password", "random_string", "random_uuid"):
+        n = probe.p.after.get("length")
+        for cand in (value, urllib.parse.unquote(value)):
+            if n is None or len(cand) == n:
+                return cand
+        return None
+    try:
+        if form == "b64_url":
+            raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        elif form == "b64_std":
+            raw = base64.b64decode(value)
+        elif form == "hex":
+            raw = bytes.fromhex(value)
+        elif form == "dec":
+            raw = int(value).to_bytes(int(probe.p.after.get("byte_length") or 0), "big")
+        else:
+            return None
+    except (ValueError, binascii.Error, OverflowError):
+        return None
+    if len(raw) != int(probe.p.after.get("byte_length") or 0):
+        return None
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _leaves(x: object, path: tuple = ()):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            yield from _leaves(v, path + (k,))
+    elif isinstance(x, list):
+        for i, v in enumerate(x):
+            yield from _leaves(v, path + (i,))
+    else:
+        yield path, x
+
+
+def _at(x: object, path: tuple) -> object:
+    for k in path:
+        try:
+            x = x[k]  # type: ignore[index]
+        except (KeyError, IndexError, TypeError):
+            return None
+    return x
+
+
+def scan(plan: dict, needles: dict) -> dict:
+    """For each needle (key -> sentinel string), find resources already in state whose planned
+    value contains the sentinel, and read the live value at the same position.
+    Returns key -> {value: {where, ...}}."""
+    out: dict = {}
+    for rc in plan.get("resource_changes", []):
+        ch = rc.get("change") or {}
+        before, after = ch.get("before"), ch.get("after")
+        if not isinstance(before, dict) or not isinstance(after, dict) or rc.get("type", "").startswith("random_"):
+            continue
+        for path, leaf in _leaves(after):
+            if not isinstance(leaf, str):
+                continue
+            for key, s in needles.items():
+                if s not in leaf:
+                    continue
+                live = _at(before, path)
+                if not isinstance(live, str):
+                    continue
+                pre, _, suf = leaf.partition(s)
+                if s in suf or not live.startswith(pre) or not live.endswith(suf) or len(live) < len(pre) + len(suf):
+                    continue
+                val = live[len(pre): len(live) - len(suf)]
+                where = f"{rc['address']}.{'.'.join(map(str, path))}"
+                out.setdefault(key, {}).setdefault(val, set()).add(where)
+    return out
+
+
+def patch_inputs(tf: Terraform, p: Pending) -> None:
+    """Set the random resource's config inputs in state to the configured values so the import
+    doesn't plan a replacement. These attributes only exist in state."""
+    st = tf.read_state()
+    if not st:
+        return
+    inst = state_instances(st).get(p.address)
+    if not inst:
+        return
+    attrs = inst[1].setdefault("attributes", {})
+    for k in INPUT_ATTRS.get(p.type, []):
+        if k in p.after and not p.after_unknown.get(k):
+            attrs[k] = p.after[k]
+    if p.type in ("random_password", "random_string") and "numeric" in attrs:
+        attrs["number"] = attrs["numeric"]
+    tf.write_state(st)
+
+
+def recover(tf: Terraform, locals_: list[Pending], harvested_ids: dict[str, str]) -> dict[str, tuple[str | None, str]]:
+    """Returns address -> (import id or None, explanation)."""
+    out: dict[str, tuple[str | None, str]] = {}
+    probes: list[Probe] = []
+    for i, p in enumerate(locals_):
+        if p.address in harvested_ids:
+            continue
+        pr = _sentinel(p, i)
+        if not pr:
+            out[p.address] = (None, "no sentinel form for this resource")
+            continue
+        ok, err = tf.import_cli(p.address, pr.sentinel)
+        if not ok:
+            out[p.address] = (None, f"sentinel import failed: {err[:200]}")
+            continue
+        patch_inputs(tf, p)
+        probes.append(pr)
+
+    if probes:
+        planfile = tf.workdir / "probe.tfplan"
+        try:
+            tf.plan(planfile)
+            plan = tf.show(planfile)
+        except TerraformError as e:
+            log.warn(f"probe plan failed: {e}")
+            plan = {}
+        needles = {(i, form): s for i, pr in enumerate(probes) for form, s in pr.forms.items()}
+        for (i, form), hits in scan(plan, needles).items():
+            pr = probes[i]
+            for val, where in hits.items():
+                rid = _to_import_id(pr, form, val)
+                if rid:
+                    pr.found.setdefault(rid, set()).update(where)
+
+    for pr in probes:
+        tf.state_rm(pr.p.address)
+        if len(pr.found) == 1:
+            rid, where = next(iter(pr.found.items()))
+            ok, err = tf.import_cli(pr.p.address, rid)
+            if ok:
+                patch_inputs(tf, pr.p)
+                out[pr.p.address] = (rid, "recovered from " + ", ".join(sorted(where)))
+            else:
+                out[pr.p.address] = (None, f"import of recovered value failed: {err[:200]}")
+        elif len(pr.found) > 1:
+            out[pr.p.address] = (None, f"consumers disagree on the value ({len(pr.found)} different values)")
+        else:
+            out[pr.p.address] = (None, "no readable consumer holds this value (write-only arguments such as RDS master_password can't be read back)")
+
+    for address, rid in harvested_ids.items():
+        p = next((x for x in locals_ if x.address == address), None)
+        if not p:
+            continue
+        ok, err = tf.import_cli(address, rid)
+        if ok:
+            patch_inputs(tf, p)
+            out[address] = (rid, "from harvested source")
+        else:
+            out[address] = (None, f"import failed: {err[:200]}")
+    return out

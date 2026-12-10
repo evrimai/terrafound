@@ -1,0 +1,88 @@
+---
+name: terrafound
+description: Rebuild lost or unreachable Terraform/OpenTofu state from the configuration and the live cloud account, then move it to an S3 backend. Use when state is gone, corrupted, or stuck in an unavailable backend (for example HCP Terraform/Terraform Cloud is down), or when adopting existing infrastructure into code that already describes it.
+---
+
+# Rebuilding Terraform state with terrafound
+
+`terrafound` does the mechanical work: it plans the configuration against an empty local state,
+finds an import ID for every resource, imports them without changing infrastructure, and repeats
+until nothing new resolves. Your job is the part it can't do alone: supplying inputs, settling
+ambiguous matches, and judging whether the final plan is safe.
+
+## Rules
+
+- Use **read-only** cloud credentials for everything. terrafound only needs Describe/List/Get, and
+  `terraform plan`/`import` only read. Nothing in this workflow needs write access to the cloud.
+- **Never run `terraform apply`** on the rebuilt configuration yourself, and never run it with the
+  user's write credentials as part of this workflow. The human applies, after reading the final plan.
+- Never pick an ID by guessing. Each ID you supply must come from evidence you can cite: a log line,
+  an API response that matches the config on name, tags, or parent ID, or the user.
+- Never edit the user's `.tf` files to make the plan clean. Report drift; don't hide it.
+- State contains secrets (random_password results, DB passwords). Keep the output directory private
+  and delete scratch copies when done.
+
+## Workflow
+
+1. **Collect inputs.**
+   - Root module directories (where the user ran `terraform plan`) and workspace variables. HCP
+     Terraform workspace variables are not in the repo; ask for them or for a `.tfvars` file.
+     Sensitive provider credentials (Datadog keys, etc.) go in env vars, never in chat.
+   - Any old evidence: CI logs from plan/apply runs (GitHub Actions, GitLab, Atlantis, Spacelift),
+     old `.tfstate` files or backups, `terraform show -json` output of old plans. Every
+     `Refreshing state... [id=...]` line is a free, exact match. Ask for these first; they beat every
+     other source.
+
+2. **Run it.**
+
+   ```sh
+   uvx terrafound rebuild path/to/root --tf terraform \
+     --var-file prod.tfvars --from ci-logs/*.txt --from old.tfstate \
+     --profile readonly --region us-west-2
+   ```
+
+   Use `--tf tofu` for OpenTofu. Run `--dry-run` first if you want to see the resolutions and the
+   generated `imports.tf` without importing anything.
+
+3. **Read `terrafound-out/<dir>/report.md`** (and `report.json` for structure). Work each section:
+   - **Not imported, `ambiguous`**: terrafound found several matching objects and lists them.
+     Describe each candidate (`aws ... describe-*`) and compare with the planned values in the
+     report: tags, parent IDs, creation time, the Terraform user agent in CloudTrail. Write the
+     winner to `ids.txt` as `address id`.
+   - **Not imported, `unresolved`** with "waiting on unknown values": usually resolves on the next
+     round once its parent is imported. If it persists, the parent itself is unresolved; fix that first.
+   - **Not imported, `unresolved`** with "no rule or lookup matched": find the object yourself.
+     Check the provider docs' Import section for the ID format, look it up with the CLI, and add it to
+     `ids.txt`. If the object truly doesn't exist, it was never created or was deleted; tell the user.
+   - **`import_failed`**: the ID didn't exist or had the wrong format; the message says which.
+   - **Would be replaced**: stop. Replacing means destroy and recreate. Find out why (usually a
+     wrong match or a create-only argument that differs) and fix the match.
+   - **Updates in place**: usually write-only arguments AWS can't read back (`master_password`,
+     `force_destroy`, `auth_token`), or real drift. List each to the user with your read of whether
+     applying is harmless. Password-type updates will **rotate a live credential**; flag those loudly.
+   - **Local-only values**: random_password/random_id that weren't recovered will be regenerated on
+     apply, which rotates whatever consumes them. Look for the value elsewhere (Secrets Manager,
+     SSM, Kubernetes secrets, a password manager) and pass it as `random_password.x <value>` in
+     `ids.txt`. tls_private_key can never be imported; tell the user the key will be regenerated.
+
+4. **Rerun** with `--ids ids.txt`. terrafound resumes from the state it already wrote. Repeat until
+   the report shows 0 to create (or only items the user accepts), 0 replace, 0 destroy.
+
+5. **Cut over** (with the user's go-ahead, since it writes to their bucket):
+   - `terrafound push terrafound-out/<dir>/terraform.tfstate s3://bucket/path/terraform.tfstate`
+     refuses to overwrite an existing object and prints the backend block.
+   - Replace the `cloud {}` / `backend "remote"` block with that `backend "s3"` block
+     (`use_lockfile = true` gives native S3 locking without DynamoDB).
+   - `terraform init -reconfigure`, then `terraform plan`. It must match the report. Hand the plan to
+     the user to review and apply.
+
+## Multiple workspaces
+
+Rebuild each root module separately with its own `--out`. If one reads another through
+`terraform_remote_state`, rebuild and push the producer first, then point the consumer's
+`terraform_remote_state` at the new S3 key before rebuilding it.
+
+## Helpers
+
+- `terrafound harvest FILE...` prints the address → ID pairs it can read from logs, state or plan
+  JSON. Useful to check what old evidence covers before running a rebuild.

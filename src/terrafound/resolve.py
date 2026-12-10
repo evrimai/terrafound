@@ -1,0 +1,92 @@
+"""Turn each address that the plan wants to create into an import ID, or explain why not."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .harvest import Harvested
+from .plan import Pending, PlanIndex
+from .rules import NO_REMOTE_OBJECT_SAFE, RECOVERABLE_LOCAL, UNRECOVERABLE, Ctx, rule_id
+
+RESOLVED = "resolved"
+AMBIGUOUS = "ambiguous"
+UNRESOLVED = "unresolved"
+NO_REMOTE = "no_remote_object"
+UNRECOVERABLE_S = "unrecoverable"
+LOCAL_VALUE = "local_value"
+MISSING = "missing_remote"
+FAILED = "import_failed"
+
+
+@dataclass
+class Resolution:
+    address: str
+    type: str
+    status: str
+    id: str | None = None
+    source: str = ""
+    candidates: list[str] = field(default_factory=list)
+    note: str = ""
+
+    def to_json(self) -> dict:
+        d = {"address": self.address, "type": self.type, "status": self.status}
+        for k in ("id", "source", "note"):
+            if getattr(self, k):
+                d[k] = getattr(self, k)
+        if self.candidates:
+            d["candidates"] = self.candidates
+        return d
+
+
+def waiting_on(p: Pending) -> list[str]:
+    return sorted(k for k, v in p.after_unknown.items() if v is True and k not in ("id", "arn", "tags_all"))
+
+
+def resolve(
+    pending: list[Pending],
+    idx: PlanIndex,
+    harvested: dict[str, Harvested],
+    account: tuple[str, str] | None,
+    aws=None,
+    others=None,
+    rejected: dict[str, set[str]] | None = None,
+) -> list[Resolution]:
+    rejected = rejected or {}
+    out: list[Resolution] = []
+    for p in pending:
+        bad = rejected.get(p.address, set())
+        ctx = Ctx(account_id=account[0] if account else None, partition=account[1] if account else "aws", region=p.region)
+        h = harvested.get(p.address)
+        if h and h.id not in bad:
+            out.append(Resolution(p.address, p.type, RESOLVED, h.id, h.source))
+            continue
+        if p.type in NO_REMOTE_OBJECT_SAFE:
+            out.append(Resolution(p.address, p.type, NO_REMOTE, note="no remote object; creating it only writes state"))
+            continue
+        if p.type in UNRECOVERABLE:
+            out.append(Resolution(p.address, p.type, UNRECOVERABLE_S, note="cannot be imported; terraform will generate a new one"))
+            continue
+        if p.type in RECOVERABLE_LOCAL:
+            out.append(Resolution(p.address, p.type, LOCAL_VALUE, note="value recovered from consumers in the probe step"))
+            continue
+        rid = rule_id(p.type, p.after, p.after_unknown, ctx)
+        if rid and rid not in bad:
+            out.append(Resolution(p.address, p.type, RESOLVED, rid, "rule"))
+            continue
+        cands: list[str] = []
+        src = ""
+        if aws is not None and p.provider_short == "aws":
+            cands, src = aws.lookup(p, idx), "aws"
+        elif others is not None:
+            cands, src = others.lookup(p.type, p.after, p.after_unknown), p.provider_short
+        cands = [c for c in cands if c not in bad]
+        if len(cands) == 1:
+            out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}"))
+        elif cands:
+            out.append(Resolution(p.address, p.type, AMBIGUOUS, candidates=cands, source=f"lookup:{src}",
+                                  note=f"{len(cands)} matching objects; pass the right one with --ids"))
+        else:
+            w = waiting_on(p)
+            note = f"waiting on unknown values: {', '.join(w)}" if w else "no rule or lookup matched"
+            out.append(Resolution(p.address, p.type, UNRESOLVED, note=note))
+    return out

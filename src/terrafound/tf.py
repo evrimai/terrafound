@@ -1,0 +1,208 @@
+"""Thin wrapper around the terraform / tofu binary.
+
+terrafound never runs `apply` on anything except a saved plan that `commit.py` has checked
+contains only no-op imports, and otherwise only uses `plan`, `show`, `import` and `state`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import log
+
+OVERRIDE_FILE = "terrafound_override.tf"
+IMPORTS_FILE = "terrafound_imports.tf"
+
+
+class TerraformError(RuntimeError):
+    def __init__(self, msg: str, diagnostics: list[dict] | None = None, output: str = ""):
+        super().__init__(msg)
+        self.diagnostics = diagnostics or []
+        self.output = output
+
+
+@dataclass
+class Diagnostic:
+    severity: str
+    summary: str
+    detail: str
+    address: str | None
+    filename: str | None
+    line: int | None
+
+    def __str__(self) -> str:
+        where = f" ({self.address})" if self.address else ""
+        return f"{self.severity}: {self.summary}{where}: {self.detail}".strip()
+
+
+@dataclass
+class Terraform:
+    root: Path
+    workdir: Path
+    binary: str = "terraform"
+    var_args: list[str] = field(default_factory=list)
+    extra_env: dict[str, str] = field(default_factory=dict)
+    parallelism: int = 20
+
+    def __post_init__(self) -> None:
+        self.root = self.root.resolve()
+        self.workdir = self.workdir.resolve()
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        if not shutil.which(self.binary):
+            raise SystemExit(f"terrafound: `{self.binary}` not found on PATH")
+
+    @property
+    def state_path(self) -> Path:
+        return self.workdir / "terraform.tfstate"
+
+    @property
+    def imports_path(self) -> Path:
+        return self.root / IMPORTS_FILE
+
+    @property
+    def override_path(self) -> Path:
+        return self.root / OVERRIDE_FILE
+
+    def env(self) -> dict[str, str]:
+        e = dict(os.environ)
+        e["TF_DATA_DIR"] = str(self.workdir / "tf-data")
+        e["TF_IN_AUTOMATION"] = "1"
+        e["TF_INPUT"] = "0"
+        e.pop("TF_WORKSPACE", None)
+        e.update(self.extra_env)
+        return e
+
+    def install_override(self) -> None:
+        if self.override_path.exists() and "terrafound" not in self.override_path.read_text():
+            raise SystemExit(f"terrafound: refusing to overwrite {self.override_path}")
+        self.override_path.write_text(
+            "# Written by terrafound; removed when it exits. Points state at a local scratch file.\n"
+            "terraform {\n"
+            '  backend "local" {\n'
+            f"    path = {json.dumps(str(self.state_path))}\n"
+            "  }\n"
+            "}\n"
+        )
+
+    def cleanup(self) -> None:
+        for p in (self.override_path, self.imports_path):
+            if p.exists():
+                p.unlink()
+
+    def run(self, args: list[str], check: bool = True, quiet: bool = False) -> subprocess.CompletedProcess:
+        cmd = [self.binary, *args]
+        log.debug("$ " + " ".join(cmd[:6]) + (" ..." if len(cmd) > 6 else ""))
+        p = subprocess.run(cmd, cwd=self.root, env=self.env(), capture_output=True, text=True)
+        if check and p.returncode != 0:
+            raise TerraformError(f"{' '.join(cmd[:3])} failed:\n{p.stderr or p.stdout}", output=p.stderr + p.stdout)
+        return p
+
+    def init(self) -> None:
+        self.install_override()
+        log.info(f"{self.binary} init (local scratch backend in {self.workdir})")
+        self.run(["init", "-input=false", "-reconfigure", "-no-color"])
+
+    def plan(self, out: Path, targets: list[str] | None = None, refresh: bool = True) -> list[Diagnostic]:
+        """Run `plan -json -out=...`. Returns warnings; raises TerraformError with diagnostics on failure."""
+        args = ["plan", "-input=false", "-json", f"-out={out}", f"-parallelism={self.parallelism}", "-lock=false"]
+        if not refresh:
+            args.append("-refresh=false")
+        args += self.var_args
+        for t in targets or []:
+            args.append(f"-target={t}")
+        p = self.run(args, check=False)
+        diags = parse_json_stream(p.stdout)
+        errors = [d for d in diags if d.severity == "error"]
+        if p.returncode != 0 or errors:
+            raise TerraformError(
+                "plan failed:\n" + "\n".join(str(d) for d in errors or diags) + ("\n" + p.stderr if p.stderr else ""),
+                diagnostics=errors,
+                output=p.stdout + p.stderr,
+            )
+        return [d for d in diags if d.severity == "warning"]
+
+    def show(self, planfile: Path) -> dict:
+        p = self.run(["show", "-json", str(planfile)])
+        return json.loads(p.stdout)
+
+    def apply_plan(self, planfile: Path) -> None:
+        self.run(["apply", "-input=false", "-no-color", "-lock=false", str(planfile)])
+
+    def import_cli(self, address: str, import_id: str) -> tuple[bool, str]:
+        p = self.run(
+            ["import", "-input=false", "-no-color", "-lock=false", *self.var_args, address, import_id], check=False
+        )
+        return p.returncode == 0, (p.stderr or p.stdout).strip()
+
+    def state_rm(self, address: str) -> None:
+        self.run(["state", "rm", "-lock=false", address], check=False)
+
+    def read_state(self) -> dict | None:
+        if not self.state_path.exists():
+            return None
+        return json.loads(self.state_path.read_text())
+
+    def write_state(self, state: dict) -> None:
+        state["serial"] = int(state.get("serial", 0)) + 1
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2))
+        tmp.replace(self.state_path)
+
+    def state_addresses(self) -> set[str]:
+        st = self.read_state()
+        if not st:
+            return set()
+        return set(state_instances(st).keys())
+
+
+def parse_json_stream(stdout: str) -> list[Diagnostic]:
+    out = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("type") != "diagnostic":
+            continue
+        d = msg.get("diagnostic", {})
+        rng = d.get("range") or {}
+        out.append(
+            Diagnostic(
+                severity=d.get("severity", "error"),
+                summary=d.get("summary", ""),
+                detail=d.get("detail", ""),
+                address=d.get("address"),
+                filename=rng.get("filename"),
+                line=(rng.get("start") or {}).get("line"),
+            )
+        )
+    return out
+
+
+def render_index(k: object) -> str:
+    if k is None:
+        return ""
+    if isinstance(k, int):
+        return f"[{k}]"
+    return f"[{json.dumps(k)}]"
+
+
+def state_instances(state: dict) -> dict[str, tuple[dict, dict]]:
+    """Map instance address -> (resource entry, instance entry) for managed resources."""
+    out: dict[str, tuple[dict, dict]] = {}
+    for r in state.get("resources", []):
+        if r.get("mode") != "managed":
+            continue
+        prefix = (r["module"] + ".") if r.get("module") else ""
+        for inst in r.get("instances", []):
+            addr = f"{prefix}{r['type']}.{r['name']}{render_index(inst.get('index_key'))}"
+            out[addr] = (r, inst)
+    return out

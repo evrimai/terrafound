@@ -1,0 +1,535 @@
+"""Read-only AWS lookups that turn known config values into import IDs.
+
+Every function here only calls Describe/List/Get APIs. Each returns a list of candidate
+import IDs: one means resolved, several means ambiguous (the agent or the user picks).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Callable
+
+from . import log
+from .rules import V
+
+if TYPE_CHECKING:
+    from .plan import Pending, PlanIndex
+
+try:
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+except ImportError:  # pragma: no cover
+    boto3 = None  # type: ignore[assignment]
+    BotoCoreError = ClientError = Exception  # type: ignore[assignment,misc]
+
+
+class Aws:
+    def __init__(self, profile: str | None = None, default_region: str | None = None):
+        if boto3 is None:
+            raise SystemExit("terrafound: boto3 is required for AWS lookups (pip install boto3)")
+        self.session = boto3.Session(profile_name=profile, region_name=default_region)
+        self.default_region = default_region or self.session.region_name or "us-east-1"
+        self._clients: dict[tuple[str, str], object] = {}
+        self._account: str | None = None
+        self._partition = "aws"
+        self._cache: dict[tuple, object] = {}
+
+    def client(self, service: str, region: str | None = None):
+        region = region or self.default_region
+        k = (service, region)
+        if k not in self._clients:
+            self._clients[k] = self.session.client(service, region_name=region)
+        return self._clients[k]
+
+    def identity(self) -> tuple[str, str]:
+        if self._account is None:
+            ident = self.client("sts").get_caller_identity()
+            self._account = ident["Account"]
+            self._partition = ident["Arn"].split(":")[1]
+        return self._account, self._partition
+
+    def paginate(self, service: str, region: str | None, op: str, key: str, **kw) -> list:
+        ck = (service, region, op, key, tuple(sorted((k, str(v)) for k, v in kw.items())))
+        if ck in self._cache:
+            return self._cache[ck]  # type: ignore[return-value]
+        c = self.client(service, region)
+        out: list = []
+        if c.can_paginate(op):
+            for page in c.get_paginator(op).paginate(**kw):
+                out += page.get(key, [])
+        else:
+            out = getattr(c, op)(**kw).get(key, [])
+        self._cache[ck] = out
+        return out
+
+    def lookup(self, p: "Pending", idx: "PlanIndex") -> list[str]:
+        fn = LOOKUPS.get(p.type)
+        v = V(p.after, p.after_unknown)
+        region = p.region or self.default_region
+        try:
+            if fn:
+                got = fn(self, v, region, p, idx)
+                if got:
+                    return sorted(set(got))
+            if p.type in TAGGED:
+                return sorted(set(self.by_tags(p.type, v, region)))
+        except (ClientError, BotoCoreError) as e:
+            log.debug(f"lookup {p.address}: {e}")
+        return []
+
+    def by_tags(self, type_: str, v: V, region: str) -> list[str]:
+        tags = v["tags_all"] or v["tags"]
+        if not isinstance(tags, dict) or not tags:
+            return []
+        rtype, parse = TAGGED[type_]
+        if rtype.startswith("cloudfront:"):
+            region = "us-east-1"
+        filters = [{"Key": k, "Values": [str(val)]} for k, val in tags.items() if isinstance(val, str)]
+        res = self.paginate(
+            "resourcegroupstaggingapi", region, "get_resources", "ResourceTagMappingList",
+            TagFilters=filters, ResourceTypeFilters=[rtype],
+        )
+        return [parse(r["ResourceARN"]) for r in res]
+
+
+def _last(arn: str) -> str:
+    return arn.rsplit("/", 1)[-1]
+
+
+def _ident(arn: str) -> str:
+    return arn
+
+
+TAGGED: dict[str, tuple[str, Callable[[str], str]]] = {
+    "aws_vpc": ("ec2:vpc", _last),
+    "aws_subnet": ("ec2:subnet", _last),
+    "aws_security_group": ("ec2:security-group", _last),
+    "aws_route_table": ("ec2:route-table", _last),
+    "aws_internet_gateway": ("ec2:internet-gateway", _last),
+    "aws_nat_gateway": ("ec2:natgateway", _last),
+    "aws_eip": ("ec2:elastic-ip", _last),
+    "aws_instance": ("ec2:instance", _last),
+    "aws_vpc_endpoint": ("ec2:vpc-endpoint", _last),
+    "aws_launch_template": ("ec2:launch-template", _last),
+    "aws_flow_log": ("ec2:vpc-flow-log", _last),
+    "aws_network_acl": ("ec2:network-acl", _last),
+    "aws_kms_key": ("kms:key", _last),
+    "aws_lb": ("elasticloadbalancing:loadbalancer", _ident),
+    "aws_lb_target_group": ("elasticloadbalancing:targetgroup", _ident),
+    "aws_acm_certificate": ("acm:certificate", _ident),
+    "aws_secretsmanager_secret": ("secretsmanager:secret", _ident),
+    "aws_cloudfront_distribution": ("cloudfront:distribution", _last),
+    "aws_efs_file_system": ("elasticfilesystem:file-system", _last),
+    "aws_backup_plan": ("backup:backup-plan", lambda a: a.rsplit(":", 1)[-1]),
+}
+
+
+def _f(name: str, *values: object) -> dict:
+    return {"Name": name, "Values": [str(x) for x in values]}
+
+
+def _tag_filters(v: V) -> list[dict]:
+    tags = v["tags_all"] or v["tags"] or {}
+    return [_f(f"tag:{k}", val) for k, val in tags.items() if isinstance(val, str)]
+
+
+def l_secret(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    try:
+        return [a.client("secretsmanager", region).describe_secret(SecretId=name)["ARN"]]
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ResourceNotFoundException":
+            return []
+        raise
+
+
+def l_secret_version(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    sid = v["secret_id"]
+    if not sid:
+        return []
+    d = a.client("secretsmanager", region).describe_secret(SecretId=sid)
+    for vid, stages in (d.get("VersionIdsToStages") or {}).items():
+        if "AWSCURRENT" in stages:
+            return [f"{sid}|{vid}"]
+    return []
+
+
+def l_kms_key(a: Aws, v: V, region: str, p: "Pending", idx: "PlanIndex") -> list[str]:
+    key = p.addr.config_key
+    mod = p.addr.module_path
+    for addr, rc in idx.changes.items():
+        if rc.get("type") != "aws_kms_alias" or not addr.startswith(mod):
+            continue
+        cfg_key = (mod + "." if mod else "") + f"aws_kms_alias.{rc['name']}"
+        alias_cfg = cfg_key.split(".")
+        refs = idx.references.get(".".join(x for x in alias_cfg if not x.endswith("]")), set())
+        if key not in refs and key not in idx.references.get(_strip_keys(cfg_key), set()):
+            continue
+        ch = rc.get("change") or {}
+        name = (ch.get("after") or {}).get("name") or (ch.get("before") or {}).get("name")
+        if name:
+            try:
+                return [a.client("kms", region).describe_key(KeyId=name)["KeyMetadata"]["KeyId"]]
+            except ClientError:
+                continue
+    return []
+
+
+def _strip_keys(k: str) -> str:
+    from . import addr as A
+
+    pa = A.try_parse(k)
+    return pa.config_key if pa else k
+
+
+def l_vpc(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    f = _tag_filters(v)
+    if v["cidr_block"]:
+        f.append(_f("cidr-block", v["cidr_block"]))
+    if not f:
+        return []
+    return [x["VpcId"] for x in a.paginate("ec2", region, "describe_vpcs", "Vpcs", Filters=f)]
+
+
+def l_subnet(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"] or not (v["cidr_block"] or v["ipv6_cidr_block"]):
+        return []
+    f = [_f("vpc-id", v["vpc_id"])]
+    f.append(_f("cidr-block", v["cidr_block"]) if v["cidr_block"] else _f("ipv6-cidr-block-association.ipv6-cidr-block", v["ipv6_cidr_block"]))
+    return [x["SubnetId"] for x in a.paginate("ec2", region, "describe_subnets", "Subnets", Filters=f)]
+
+
+def l_igw(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"]:
+        return []
+    return [
+        x["InternetGatewayId"]
+        for x in a.paginate("ec2", region, "describe_internet_gateways", "InternetGateways", Filters=[_f("attachment.vpc-id", v["vpc_id"])])
+    ]
+
+
+def l_nat(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["subnet_id"]:
+        return []
+    f = [_f("subnet-id", v["subnet_id"]), _f("state", "available", "pending")]
+    return [x["NatGatewayId"] for x in a.paginate("ec2", region, "describe_nat_gateways", "NatGateways", Filter=f)]
+
+
+def l_eip(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    f = _tag_filters(v)
+    if not f:
+        return []
+    return [x["AllocationId"] for x in a.client("ec2", region).describe_addresses(Filters=f).get("Addresses", [])]
+
+
+def l_eip_assoc(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["allocation_id"]:
+        return []
+    addrs = a.client("ec2", region).describe_addresses(AllocationIds=[v["allocation_id"]]).get("Addresses", [])
+    return [x["AssociationId"] for x in addrs if x.get("AssociationId")]
+
+
+def l_route_table(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"]:
+        return []
+    f = [_f("vpc-id", v["vpc_id"]), *_tag_filters(v)]
+    rts = a.paginate("ec2", region, "describe_route_tables", "RouteTables", Filters=f)
+    return [r["RouteTableId"] for r in rts if not any(x.get("Main") for x in r.get("Associations", []))]
+
+
+def l_sg(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    f = [_f("group-name", name)]
+    if v["vpc_id"]:
+        f.append(_f("vpc-id", v["vpc_id"]))
+    return [x["GroupId"] for x in a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f)]
+
+
+def _sg_rule(egress: bool):
+    def fn(a: Aws, v: V, region: str, p, idx) -> list[str]:
+        sg = v["security_group_id"]
+        if not sg:
+            return []
+        rules = a.paginate("ec2", region, "describe_security_group_rules", "SecurityGroupRules", Filters=[_f("group-id", sg)])
+        want_proto = str(v["ip_protocol"] or "")
+        want_proto = {"all": "-1"}.get(want_proto, want_proto)
+        out = []
+        for r in rules:
+            if r.get("IsEgress") != egress:
+                continue
+            proto = str(r.get("IpProtocol"))
+            if proto != want_proto and not (want_proto.isdigit() and {"6": "tcp", "17": "udp", "1": "icmp"}.get(want_proto) == proto):
+                continue
+            if want_proto != "-1":
+                if v.values.get("from_port") is not None and r.get("FromPort") != v.values.get("from_port"):
+                    continue
+                if v.values.get("to_port") is not None and r.get("ToPort") != v.values.get("to_port"):
+                    continue
+            if (v["cidr_ipv4"] or None) != r.get("CidrIpv4"):
+                continue
+            if (v["cidr_ipv6"] or None) != r.get("CidrIpv6"):
+                continue
+            if (v["prefix_list_id"] or None) != r.get("PrefixListId"):
+                continue
+            ref = (r.get("ReferencedGroupInfo") or {}).get("GroupId")
+            if (v["referenced_security_group_id"] or None) != ref:
+                continue
+            out.append(r["SecurityGroupRuleId"])
+        if len(out) > 1 and v["description"]:
+            narrowed = [r["SecurityGroupRuleId"] for r in rules if r["SecurityGroupRuleId"] in out and r.get("Description") == v["description"]]
+            out = narrowed or out
+        return out
+
+    return fn
+
+
+def l_vpce(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"] or not v["service_name"]:
+        return []
+    f = [_f("vpc-id", v["vpc_id"]), _f("service-name", v["service_name"]), _f("vpc-endpoint-state", "available", "pending", "pendingAcceptance")]
+    return [x["VpcEndpointId"] for x in a.paginate("ec2", region, "describe_vpc_endpoints", "VpcEndpoints", Filters=f)]
+
+
+def l_flow_log(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    rid = v["vpc_id"] or v["subnet_id"] or v["eni_id"] or v["transit_gateway_id"]
+    if not rid:
+        return []
+    return [x["FlowLogId"] for x in a.paginate("ec2", region, "describe_flow_logs", "FlowLogs", Filters=[_f("resource-id", rid)])]
+
+
+def l_instance(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    f = _tag_filters(v)
+    if not f:
+        return []
+    f.append(_f("instance-state-name", "pending", "running", "stopping", "stopped"))
+    res = a.paginate("ec2", region, "describe_instances", "Reservations", Filters=f)
+    return [i["InstanceId"] for r in res for i in r["Instances"]]
+
+
+def l_acm(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    dn = v["domain_name"]
+    if not dn:
+        return []
+    certs = a.paginate(
+        "acm", region, "list_certificates", "CertificateSummaryList",
+        Includes={"keyTypes": ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"]},
+    )
+    hits = [c for c in certs if c.get("DomainName") == dn]
+    sans = v["subject_alternative_names"]
+    if sans and len(hits) > 1:
+        want = set(sans) | {dn}
+        hits = [c for c in hits if set(c.get("SubjectAlternativeNameSummaries") or [dn]) == want] or hits
+    issued = [c for c in hits if c.get("Status") == "ISSUED"]
+    if len(issued) == 1:
+        return [issued[0]["CertificateArn"]]
+    if len(hits) > 1 and issued:
+        hits = issued
+    return [c["CertificateArn"] for c in hits]
+
+
+def l_cf_dist(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    ck = ("cloudfront-distributions",)
+    if ck not in a._cache:
+        flat: list = []
+        for page in a.client("cloudfront", "us-east-1").get_paginator("list_distributions").paginate():
+            flat += (page.get("DistributionList") or {}).get("Items", []) or []
+        a._cache[ck] = flat
+    flat = a._cache[ck]  # type: ignore[assignment]
+    aliases = set(v["aliases"] or [])
+    if aliases:
+        hit = [d["Id"] for d in flat if set((d.get("Aliases") or {}).get("Items") or []) == aliases]
+        if hit:
+            return hit
+    if v["comment"]:
+        return [d["Id"] for d in flat if d.get("Comment") == v["comment"]]
+    return []
+
+
+def _cf_named(op: str, list_key: str, item_key: str, **kw):
+    def fn(a: Aws, v: V, region: str, p, idx) -> list[str]:
+        name = v["name"]
+        if not name:
+            return []
+        resp = a.client("cloudfront", "us-east-1")
+        out = []
+        marker = None
+        while True:
+            args = dict(kw)
+            if marker:
+                args["Marker"] = marker
+            page = getattr(resp, op)(**args)[list_key]
+            for it in page.get("Items", []) or []:
+                body = it.get(item_key, it)
+                cfg = next((val for k, val in body.items() if k.endswith("Config") and isinstance(val, dict)), body)
+                if cfg.get("Name") == name or body.get("Name") == name:
+                    out.append(body.get("Id") or it.get("Id"))
+            marker = page.get("NextMarker")
+            if not marker:
+                break
+        return [x for x in out if x]
+
+    return fn
+
+
+def l_pod_identity(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    c, ns, sa = v["cluster_name"], v["namespace"], v["service_account"]
+    if not c or not ns or not sa:
+        return []
+    res = a.client("eks", region).list_pod_identity_associations(clusterName=c, namespace=ns, serviceAccount=sa)
+    return [f"{c},{x['associationId']}" for x in res.get("associations", [])]
+
+
+def l_backup_plan(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    return [x["BackupPlanId"] for x in a.paginate("backup", region, "list_backup_plans", "BackupPlansList") if x.get("BackupPlanName") == name]
+
+
+def l_backup_selection(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    plan, name = v["plan_id"], v["name"]
+    if not plan or not name:
+        return []
+    sel = a.paginate("backup", region, "list_backup_selections", "BackupSelectionsList", BackupPlanId=plan)
+    return [f"{plan}|{x['SelectionId']}" for x in sel if x.get("SelectionName") == name]
+
+
+def l_guardduty(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    return a.client("guardduty", region).list_detectors().get("DetectorIds", [])
+
+
+def l_cost_category(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    res = a.paginate("ce", "us-east-1", "list_cost_category_definitions", "CostCategoryReferences")
+    return [x["CostCategoryArn"] for x in res if x.get("Name") == name]
+
+
+def l_anomaly_monitor(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    res = a.client("ce", "us-east-1").get_anomaly_monitors().get("AnomalyMonitors", [])
+    return [x["MonitorArn"] for x in res if x.get("MonitorName") == name]
+
+
+def l_anomaly_sub(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    res = a.client("ce", "us-east-1").get_anomaly_subscriptions().get("AnomalySubscriptions", [])
+    return [x["SubscriptionArn"] for x in res if x.get("SubscriptionName") == name]
+
+
+def l_sqs(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    try:
+        return [a.client("sqs", region).get_queue_url(QueueName=name)["QueueUrl"]]
+    except ClientError:
+        return []
+
+
+def l_event_target(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    rule, arn = v["rule"], v["arn"]
+    if not rule or not arn or v["target_id"]:
+        return []
+    bus = v["event_bus_name"] or "default"
+    res = a.client("events", region).list_targets_by_rule(Rule=rule, EventBusName=bus).get("Targets", [])
+    return [f"{bus}/{rule}/{t['Id']}" for t in res if t.get("Arn") == arn]
+
+
+def l_route53_zone(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    want = name.rstrip(".") + "."
+    zones = a.paginate("route53", "us-east-1", "list_hosted_zones", "HostedZones")
+    private = bool(v["vpc"])
+    return [z["Id"].split("/")[-1] for z in zones if z["Name"] == want and bool(z.get("Config", {}).get("PrivateZone")) == private]
+
+
+def l_lb(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    try:
+        res = a.client("elbv2", region).describe_load_balancers(Names=[name])
+    except ClientError:
+        return []
+    return [x["LoadBalancerArn"] for x in res.get("LoadBalancers", [])]
+
+
+def l_tg(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name = v["name"]
+    if not name:
+        return []
+    try:
+        res = a.client("elbv2", region).describe_target_groups(Names=[name])
+    except ClientError:
+        return []
+    return [x["TargetGroupArn"] for x in res.get("TargetGroups", [])]
+
+
+def l_listener(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    lb, port = v["load_balancer_arn"], v.values.get("port")
+    if not lb or port is None:
+        return []
+    res = a.client("elbv2", region).describe_listeners(LoadBalancerArn=lb).get("Listeners", [])
+    return [x["ListenerArn"] for x in res if x.get("Port") == port]
+
+
+def l_rds_instance(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if v["identifier"] or not v["cluster_identifier"]:
+        return []
+    res = a.client("rds", region).describe_db_clusters(DBClusterIdentifier=v["cluster_identifier"])["DBClusters"]
+    members = [m["DBInstanceIdentifier"] for c in res for m in c.get("DBClusterMembers", [])]
+    prefix = v["identifier_prefix"]
+    return [m for m in members if not prefix or m.startswith(prefix)]
+
+
+LOOKUPS: dict[str, Callable] = {
+    "aws_secretsmanager_secret": l_secret,
+    "aws_secretsmanager_secret_version": l_secret_version,
+    "aws_kms_key": l_kms_key,
+    "aws_vpc": l_vpc,
+    "aws_subnet": l_subnet,
+    "aws_internet_gateway": l_igw,
+    "aws_nat_gateway": l_nat,
+    "aws_eip": l_eip,
+    "aws_eip_association": l_eip_assoc,
+    "aws_route_table": l_route_table,
+    "aws_security_group": l_sg,
+    "aws_vpc_security_group_ingress_rule": _sg_rule(False),
+    "aws_vpc_security_group_egress_rule": _sg_rule(True),
+    "aws_vpc_endpoint": l_vpce,
+    "aws_flow_log": l_flow_log,
+    "aws_instance": l_instance,
+    "aws_acm_certificate": l_acm,
+    "aws_cloudfront_distribution": l_cf_dist,
+    "aws_cloudfront_origin_access_control": _cf_named("list_origin_access_controls", "OriginAccessControlList", "OriginAccessControlSummary"),
+    "aws_cloudfront_cache_policy": _cf_named("list_cache_policies", "CachePolicyList", "CachePolicy", Type="custom"),
+    "aws_cloudfront_origin_request_policy": _cf_named("list_origin_request_policies", "OriginRequestPolicyList", "OriginRequestPolicy", Type="custom"),
+    "aws_cloudfront_response_headers_policy": _cf_named("list_response_headers_policies", "ResponseHeadersPolicyList", "ResponseHeadersPolicy", Type="custom"),
+    "aws_eks_pod_identity_association": l_pod_identity,
+    "aws_backup_plan": l_backup_plan,
+    "aws_backup_selection": l_backup_selection,
+    "aws_guardduty_detector": l_guardduty,
+    "aws_ce_cost_category": l_cost_category,
+    "aws_ce_anomaly_monitor": l_anomaly_monitor,
+    "aws_ce_anomaly_subscription": l_anomaly_sub,
+    "aws_sqs_queue": l_sqs,
+    "aws_cloudwatch_event_target": l_event_target,
+    "aws_route53_zone": l_route53_zone,
+    "aws_lb": l_lb,
+    "aws_alb": l_lb,
+    "aws_lb_target_group": l_tg,
+    "aws_alb_target_group": l_tg,
+    "aws_lb_listener": l_listener,
+    "aws_rds_cluster_instance": l_rds_instance,
+}

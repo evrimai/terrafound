@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+terrafound-out/
+*.tfstate
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
