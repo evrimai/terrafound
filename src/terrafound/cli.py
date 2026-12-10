@@ -36,6 +36,9 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     out = Path(ns.out or (Path.cwd() / "terrafound-out" / root.name)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     out.chmod(0o700)
+    for f in out.iterdir():
+        if f.is_file():
+            f.chmod(0o600)
     tf = Terraform(root=root, workdir=out, binary=ns.tf, var_args=_var_args(ns), parallelism=ns.parallelism,
                    import_only=ns.import_only)
 
@@ -318,9 +321,11 @@ def cmd_push(ns: argparse.Namespace) -> int:
     from .tf import state_instances
 
     probes = [a for a, (r, i) in state_instances(state).items() if is_sentinel(r["type"], i.get("attributes") or {})]
-    if probes or "TFND" in Path(ns.state).read_text():
+    var_probes = sorted(set(re.findall(r"TFNDVAR\d\d\w*", Path(ns.state).read_text())))
+    if (probes or var_probes) and not ns.force:
         raise SystemExit("terrafound: this state still contains terrafound probe values ("
-                         + (", ".join(probes) or "TFND") + "); run `terrafound rebuild` again to clean it up")
+                         + ", ".join(probes + var_probes) + "); run `terrafound rebuild` again to clean it up, "
+                         "or pass --force if they are real values")
     s3 = Aws(profile=ns.profile, default_region=ns.region).client("s3")
     body = Path(ns.state).read_bytes()
     kw = {"Bucket": bucket, "Key": key, "Body": body, "ContentType": "application/json"}
@@ -391,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile")
     p.add_argument("--region")
     p.add_argument("--kms-key-id")
-    p.add_argument("--force", action="store_true")
+    p.add_argument("--force", action="store_true", help="overwrite an existing object; skip the probe-value check")
     p.set_defaults(fn=cmd_push)
 
     ns = ap.parse_args(argv)

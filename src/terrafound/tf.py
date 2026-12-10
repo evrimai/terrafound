@@ -21,6 +21,17 @@ IMPORTS_FILE = "terrafound_imports.tf"
 OUTPUTS_OVERRIDE_FILE = "terrafound_outputs_override.tf"
 
 
+MARKER = "# Written by terrafound;"
+
+
+def _ours(path: Path) -> bool:
+    """Only files terrafound wrote start with MARKER; never delete or overwrite anything else."""
+    try:
+        return path.read_text().startswith(MARKER)
+    except OSError:
+        return False
+
+
 class TerraformError(RuntimeError):
     def __init__(self, msg: str, diagnostics: list[dict] | None = None, output: str = ""):
         super().__init__(msg)
@@ -85,10 +96,10 @@ class Terraform:
         return e
 
     def install_override(self) -> None:
-        if self.override_path.exists() and "terrafound" not in self.override_path.read_text():
+        if self.override_path.exists() and not _ours(self.override_path):
             raise SystemExit(f"terrafound: refusing to overwrite {self.override_path}")
         self.override_path.write_text(
-            "# Written by terrafound; removed when it exits. Points state at a local scratch file.\n"
+            MARKER + " removed when it exits. Points state at a local scratch file.\n"
             "terraform {\n"
             '  backend "local" {\n'
             f"    path = {json.dumps(str(self.state_path))}\n"
@@ -101,7 +112,7 @@ class Terraform:
 
     def cleanup(self) -> None:
         for p in (self.override_path, self.imports_path, self.root / OUTPUTS_OVERRIDE_FILE):
-            if p.exists():
+            if p.exists() and _ours(p):
                 p.unlink()
         new = self._root_tfstate_names() - self._root_state_files
         if new:
