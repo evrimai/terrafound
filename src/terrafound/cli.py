@@ -33,7 +33,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     root = Path(ns.dir).resolve()
     out = Path(ns.out or (Path.cwd() / "terrafound-out" / root.name)).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    tf = Terraform(root=root, workdir=out, binary=ns.tf, var_args=_var_args(ns), parallelism=ns.parallelism)
+    tf = Terraform(root=root, workdir=out, binary=ns.tf, var_args=_var_args(ns), parallelism=ns.parallelism,
+                   import_only=ns.import_only)
 
     atexit.register(tf.cleanup)
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -298,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--skip-local-values", action="store_true", help="don't probe for random_* values")
     r.add_argument("--rounds", type=int, default=6)
     r.add_argument("--parallelism", type=int, default=20)
+    r.add_argument("--import-only", action="store_true",
+                   help="write state only with `terraform import`, never from plan files (slower)")
     r.add_argument("--dry-run", action="store_true", help="resolve one round and write imports.tf, without importing")
     r.set_defaults(fn=cmd_rebuild)
 

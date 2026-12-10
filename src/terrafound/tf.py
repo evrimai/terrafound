@@ -49,6 +49,7 @@ class Terraform:
     var_args: list[str] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
     parallelism: int = 20
+    import_only: bool = False
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
