@@ -61,6 +61,7 @@ class Terraform:
         self.workdir.mkdir(parents=True, exist_ok=True)
         if not shutil.which(self.binary):
             raise SystemExit(f"terrafound: `{self.binary}` not found on PATH")
+        self._root_state_files = self._root_tfstate_names()
 
     @property
     def state_path(self) -> Path:
@@ -95,10 +96,17 @@ class Terraform:
             "}\n"
         )
 
+    def _root_tfstate_names(self) -> set[str]:
+        return {p.name for p in self.root.glob("*.tfstate*")}
+
     def cleanup(self) -> None:
         for p in (self.override_path, self.imports_path, self.root / OUTPUTS_OVERRIDE_FILE):
             if p.exists():
                 p.unlink()
+        new = self._root_tfstate_names() - self._root_state_files
+        if new:
+            log.warn(f"state files appeared in {self.root} during the run and contain secrets; delete them and "
+                     f"don't commit them: {', '.join(sorted(new))}")
 
     def run(self, args: list[str], check: bool = True, quiet: bool = False) -> subprocess.CompletedProcess:
         cmd = [self.binary, *args]
@@ -195,7 +203,7 @@ class Terraform:
                 f'output "{n}" {{\n  value = null\n}}\n' for n in self.root_outputs))
         try:
             p = self.run(
-                ["import", "-input=false", "-no-color", "-lock=false", *self.var_args, address, import_id], check=False
+                ["import", "-input=false", "-no-color", "-lock=false", "-backup=-", *self.var_args, address, import_id], check=False
             )
         finally:
             if out_override.exists():
