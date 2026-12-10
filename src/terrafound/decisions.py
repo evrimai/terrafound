@@ -209,10 +209,33 @@ def credential_rotations(idx: PlanIndex, local: dict, variables: dict) -> list[D
     return out
 
 
-def collect(final: dict, local: dict, variables: dict, sentinels: dict[str, str]) -> list[Decision]:
+def weak_matches(idx: PlanIndex, resolutions: dict) -> list[Decision]:
+    out = []
+    for address, r in sorted(resolutions.items()):
+        if r.status != "weak_match" or address not in idx.changes:
+            continue
+        cand = r.candidates[0]
+        out.append(Decision(
+            "weak_match", address,
+            f"The only matching object, `{cand}`, was found by tags alone, which objects from other workspaces can "
+            "share, so it wasn't imported. Importing the wrong object means a later apply changes it; leaving it "
+            "out means applying creates a duplicate.",
+            [{"address": address, "action": action_label(idx.changes[address])}],
+            [
+                f"Describe `{cand}` and compare it with the planned values (parent IDs, name, creation time, the "
+                f"Terraform user agent in CloudTrail). If it is this resource, pass `{address} {cand}` with `--ids`.",
+                "If it belongs to something else, find the right object and pass it with `--ids`.",
+            ],
+            {"candidate": cand, "evidence": r.note},
+        ))
+    return out
+
+
+def collect(final: dict, local: dict, variables: dict, sentinels: dict[str, str],
+            resolutions: dict | None = None) -> list[Decision]:
     idx = PlanIndex.load(final)
-    return (unrecoverable_local(idx) + unrecovered_values(idx, local, variables, sentinels)
-            + credential_rotations(idx, local, variables))
+    return (weak_matches(idx, resolutions or {}) + unrecoverable_local(idx)
+            + unrecovered_values(idx, local, variables, sentinels) + credential_rotations(idx, local, variables))
 
 
 _BLOCK = re.compile(r'^(resource|data|module) "([^"]+)"(?: "([^"]+)")?')

@@ -6,8 +6,10 @@ import IDs: one means resolved, several means ambiguous (the agent or the user p
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
+from . import addr as A
 from . import log
 from .rules import V
 
@@ -20,6 +22,18 @@ try:
 except ImportError:  # pragma: no cover
     boto3 = None  # type: ignore[assignment]
     BotoCoreError = ClientError = Exception  # type: ignore[assignment,misc]
+
+
+@dataclass
+class Lookup:
+    """Candidates from a lookup. `confidence` is "matched" when the lookup used a key that is
+    unique by construction (a name, a parent ID plus CIDR) and "weak" when it matched on tags only,
+    which another workspace's objects can share."""
+
+    candidates: list[str] = field(default_factory=list)
+    confidence: str = "matched"
+    evidence: str = ""
+    error: str = ""
 
 
 class Aws:
@@ -61,20 +75,25 @@ class Aws:
         self._cache[ck] = out
         return out
 
-    def lookup(self, p: "Pending", idx: "PlanIndex") -> list[str]:
+    def lookup(self, p: "Pending", idx: "PlanIndex") -> Lookup:
         fn = LOOKUPS.get(p.type)
         v = V(p.after, p.after_unknown)
         region = p.region or self.default_region
         try:
             if fn:
                 got = fn(self, v, region, p, idx)
-                if got:
-                    return sorted(set(got))
+                res = got if isinstance(got, Lookup) else Lookup(sorted(set(got)))
+                if res.candidates:
+                    if p.type in TAG_ONLY or (p.type == "aws_vpc" and not v["cidr_block"]):
+                        res.confidence, res.evidence = "weak", "matched on tags only: " + _tags_txt(v)
+                    return res
             if p.type in TAGGED:
-                return sorted(set(self.by_tags(p.type, v, region)))
+                c = sorted(set(self.by_tags(p.type, v, region)))
+                return Lookup(c, "weak", "matched on tags only: " + _tags_txt(v)) if c else Lookup()
         except (ClientError, BotoCoreError) as e:
             log.debug(f"lookup {p.address}: {e}")
-        return []
+            return Lookup(error=f"aws lookup failed: {_err(e)}")
+        return Lookup()
 
     def by_tags(self, type_: str, v: V, region: str) -> list[str]:
         tags = v["tags_all"] or v["tags"]
@@ -121,6 +140,23 @@ TAGGED: dict[str, tuple[str, Callable[[str], str]]] = {
     "aws_efs_file_system": ("elasticfilesystem:file-system", _last),
     "aws_backup_plan": ("backup:backup-plan", lambda a: a.rsplit(":", 1)[-1]),
 }
+
+
+# Lookups that only filter on tags.
+TAG_ONLY = {"aws_instance", "aws_eip"}
+
+
+def _tags_txt(v: V) -> str:
+    tags = v["tags_all"] or v["tags"] or {}
+    return ", ".join(f"{k}={val}" for k, val in sorted(tags.items())) or "(no tags)"
+
+
+def _err(e: Exception) -> str:
+    if isinstance(e, ClientError):
+        err = e.response.get("Error", {})
+        op = getattr(e, "operation_name", "")
+        return f"{err.get('Code', 'error')} on {op}: {err.get('Message', '')}".strip(": ")
+    return str(e)
 
 
 def _f(name: str, *values: object) -> dict:
@@ -325,9 +361,31 @@ def l_acm(a: Aws, v: V, region: str, p, idx) -> list[str]:
     issued = [c for c in hits if c.get("Status") == "ISSUED"]
     if len(issued) == 1:
         return [issued[0]["CertificateArn"]]
-    if len(hits) > 1 and issued:
+    if len(issued) > 1:
+        users = _consumer_arns(p, idx)
+        used = [c["CertificateArn"] for c in issued if users & set(
+            a.client("acm", region).describe_certificate(CertificateArn=c["CertificateArn"])
+            ["Certificate"].get("InUseBy") or [])]
+        if len(used) == 1:
+            return Lookup(used, "matched", "the only issued certificate for this domain in use by "
+                          + ", ".join(sorted(users)))
         hits = issued
     return [c["CertificateArn"] for c in hits]
+
+
+def _consumer_arns(p: "Pending", idx: "PlanIndex") -> set[str]:
+    """ARNs of already-imported resources that reference this one in the config (for a listener,
+    its load balancer), which is what ACM reports in InUseBy."""
+    out: set[str] = set()
+    users = idx.consumers_of(p.addr.config_key)
+    for address, rc in idx.changes.items():
+        pa = A.try_parse(address)
+        before = (rc.get("change") or {}).get("before")
+        if pa and pa.config_key in users and isinstance(before, dict):
+            for k in ("arn", "load_balancer_arn"):
+                if isinstance(before.get(k), str):
+                    out.add(before[k])
+    return out
 
 
 def l_cf_dist(a: Aws, v: V, region: str, p, idx) -> list[str]:

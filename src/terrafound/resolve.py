@@ -16,6 +16,8 @@ UNRECOVERABLE_S = "unrecoverable"
 LOCAL_VALUE = "local_value"
 MISSING = "missing_remote"
 FAILED = "import_failed"
+WEAK = "weak_match"
+LOOKUP_ERROR = "lookup_failed"
 
 
 @dataclass
@@ -27,10 +29,11 @@ class Resolution:
     source: str = ""
     candidates: list[str] = field(default_factory=list)
     note: str = ""
+    confidence: str = ""  # exact, matched or weak; set when an ID was found
 
     def to_json(self) -> dict:
         d = {"address": self.address, "type": self.type, "status": self.status}
-        for k in ("id", "source", "note"):
+        for k in ("id", "source", "confidence", "note"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
         if self.candidates:
@@ -58,7 +61,9 @@ def resolve(
         ctx = Ctx(account_id=account[0] if account else None, partition=account[1] if account else "aws", region=p.region)
         h = harvested.get(p.address)
         if h and h.id not in bad:
-            out.append(Resolution(p.address, p.type, RESOLVED, h.id, h.source))
+            out.append(Resolution(p.address, p.type, RESOLVED, h.id, h.source,
+                                  confidence="exact" if h.exact else "matched",
+                                  note="" if h.exact else "state ID read from an old log"))
             continue
         if p.type in NO_REMOTE_OBJECT_SAFE:
             out.append(Resolution(p.address, p.type, NO_REMOTE, note="no remote object; creating it only writes state"))
@@ -71,20 +76,27 @@ def resolve(
             continue
         rid = rule_id(p.type, p.after, p.after_unknown, ctx)
         if rid and rid not in bad:
-            out.append(Resolution(p.address, p.type, RESOLVED, rid, "rule"))
+            out.append(Resolution(p.address, p.type, RESOLVED, rid, "rule", confidence="exact"))
             continue
-        cands: list[str] = []
+        lk = None
         src = ""
         if aws is not None and p.provider_short == "aws":
-            cands, src = aws.lookup(p, idx), "aws"
+            lk, src = aws.lookup(p, idx), "aws"
         elif others is not None:
-            cands, src = others.lookup(p.type, p.after, p.after_unknown), p.provider_short
-        cands = [c for c in cands if c not in bad]
-        if len(cands) == 1:
-            out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}"))
+            lk, src = others.lookup(p.type, p.after, p.after_unknown), p.provider_short
+        cands = [c for c in (lk.candidates if lk else []) if c not in bad]
+        if lk and lk.error:
+            out.append(Resolution(p.address, p.type, LOOKUP_ERROR, source=f"lookup:{src}", note=lk.error))
+        elif len(cands) == 1 and lk.confidence == "weak":
+            out.append(Resolution(p.address, p.type, WEAK, candidates=cands, source=f"lookup:{src}",
+                                  confidence="weak", note=lk.evidence))
+        elif len(cands) == 1:
+            out.append(Resolution(p.address, p.type, RESOLVED, cands[0], f"lookup:{src}",
+                                  confidence=lk.confidence, note=lk.evidence))
         elif cands:
             out.append(Resolution(p.address, p.type, AMBIGUOUS, candidates=cands, source=f"lookup:{src}",
-                                  note=f"{len(cands)} matching objects; pass the right one with --ids"))
+                                  note=f"{len(cands)} matching objects; pass the right one with --ids"
+                                  + (f" ({lk.evidence})" if lk.evidence else "")))
         else:
             w = waiting_on(p)
             note = f"waiting on unknown values: {', '.join(w)}" if w else "no rule or lookup matched"

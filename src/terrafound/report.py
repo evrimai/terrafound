@@ -37,6 +37,13 @@ def summarize(plan: dict) -> dict:
     return out
 
 
+def _confidence_line(resolutions: dict[str, Resolution], imported: dict[str, str]) -> str:
+    c = Counter(r.confidence or "?" for a, r in resolutions.items() if a in imported and r.confidence)
+    parts = [f"{c[k]} {k}" for k in ("exact", "matched") if c.get(k)]
+    return (", ".join(parts) or "none") + " (exact: a rule, your `--ids`, or an import line in a log; " \
+        "matched: a lookup on a unique key or a state ID from an old log; see `resolutions` in report.json)"
+
+
 def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], local: dict, imported: dict[str, str],
           sources: dict[str, str], tf_bin: str, variables: dict | None = None,
           decisions: list[Decision] | None = None) -> Path:
@@ -54,6 +61,7 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         "delete": summary["delete"],
         "variables": variables or {},
         "local_values": {a: {"recovered": bool(v[0]), "note": v[1]} for a, v in local.items()},
+        "resolutions": [r.to_json() for _, r in sorted(resolutions.items())],
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
 
@@ -64,6 +72,7 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         f"State written to `{report['state']}`.",
         "",
         f"- **Imported:** {len(imported)} resources ({', '.join(f'{k}: {v}' for k, v in sorted(report['imported_by_source'].items()))})",
+        f"- **How IDs were found:** {_confidence_line(resolutions, imported)}",
         f"- **Final plan:** {fp['create']} to create, {fp['update']} to update, {fp['replace']} to replace, {fp['delete']} to destroy",
         "",
     ]

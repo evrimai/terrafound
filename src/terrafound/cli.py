@@ -167,7 +167,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.warn("final plan failed; state is still written")
         return 1
     summary = summarize(final)
-    decisions = collect(final, local, var_report, var_sentinels)
+    decisions = collect(final, local, var_report, var_sentinels, resolutions)
     md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions)
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
