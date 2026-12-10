@@ -65,6 +65,17 @@ def _patch_nested(attrs: dict, p: Pending, block: str, key: str) -> int:
     return n
 
 
+def _tags_only_differ_in_state(attrs: dict, p: Pending) -> bool:
+    """Import splits live tags into `tags` minus the provider's default_tags. When the config repeats
+    a default tag key in `tags`, the plan shows an update to `tags` that sends nothing to the API.
+    That is only true when the live `tags_all` already equals the planned one."""
+    want, planned_all = p.after.get("tags"), p.after.get("tags_all")
+    if p.after_unknown.get("tags") or p.after_unknown.get("tags_all"):
+        return False
+    return (isinstance(want, dict) and isinstance(planned_all, dict) and attrs.get("tags_all") == planned_all
+            and (attrs.get("tags") or {}) != want)
+
+
 def patch(tf: Terraform, pendings: dict[str, Pending], addresses: set[str]) -> int:
     st = tf.read_state()
     if not st:
@@ -78,11 +89,19 @@ def patch(tf: Terraform, pendings: dict[str, Pending], addresses: set[str]) -> i
         attrs = insts[a][1].setdefault("attributes", {})
         for k in STATE_ONLY.get(p.type, []) + COMMON:
             if "." in k:
-                changed += _patch_nested(attrs, p, *k.split(".", 1))
+                n = _patch_nested(attrs, p, *k.split(".", 1))
+                if n:
+                    tf.state_edits.setdefault(a, set()).add(k)
+                changed += n
                 continue
             if k in p.after and not p.after_unknown.get(k) and attrs.get(k) != p.after[k]:
                 attrs[k] = p.after[k]
+                tf.state_edits.setdefault(a, set()).add(k)
                 changed += 1
+        if _tags_only_differ_in_state(attrs, p):
+            attrs["tags"] = p.after["tags"]
+            tf.state_edits.setdefault(a, set()).add("tags")
+            changed += 1
     if changed:
         tf.write_state(st)
     return changed
