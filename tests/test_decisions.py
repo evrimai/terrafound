@@ -1,0 +1,119 @@
+from terrafound.decisions import collect, plan_blocked
+from terrafound.tf import parse_json_stream
+
+
+def rc(address, type_, actions, before=None, after=None, unknown=None):
+    return {"address": address, "mode": "managed", "type": type_, "name": address.split(".")[-1].split("[")[0],
+            "change": {"actions": actions, "before": before, "after": after or {}, "after_unknown": unknown or {}}}
+
+
+def cfg(address, type_, expressions=None):
+    return {"address": address, "mode": "managed", "type": type_, "name": address.split(".")[-1],
+            "expressions": expressions or {}}
+
+
+def ref(*refs):
+    return {"references": list(refs)}
+
+
+def plan(changes, resources, variables=None):
+    return {"resource_changes": changes, "variables": variables or {},
+            "configuration": {"root_module": {"resources": resources}}}
+
+
+def by_kind(ds, kind):
+    return {d.address: d for d in ds if d.kind == kind}
+
+
+def test_unrecoverable_local_lists_replaced_consumers():
+    p = plan(
+        [rc("tls_private_key.k", "tls_private_key", ["create"]),
+         rc("aws_instance.web", "aws_instance", ["delete", "create"], {"user_data": "old"}, {"user_data": "new"})],
+        [cfg("tls_private_key.k", "tls_private_key"),
+         cfg("aws_instance.web", "aws_instance", {"user_data": ref("tls_private_key.k.public_key_openssh", "tls_private_key.k")})],
+    )
+    d = by_kind(collect(p, {}, {}, {}), "unrecoverable_local")["tls_private_key.k"]
+    assert d.open
+    assert d.affected == [{"address": "aws_instance.web", "action": "replace"}]
+    assert "`aws_instance.web` is replaced" in d.consequence
+
+
+def password_plan(source_expr, extra_changes=(), extra_cfg=()):
+    return plan(
+        [rc("aws_db_instance.db", "aws_db_instance", ["update"], {"password": None}, {"password": "x"}), *extra_changes],
+        [cfg("aws_db_instance.db", "aws_db_instance", {"password": source_expr}), *extra_cfg],
+    )
+
+
+def rotation(p, local, variables):
+    return by_kind(collect(p, local, variables, {}), "credential_rotation")["aws_db_instance.db"]
+
+
+def test_password_from_recovered_random_is_safe():
+    d = rotation(password_plan(ref("random_password.db.result", "random_password.db")),
+                 {"random_password.db": ("pw", "recovered")}, {})
+    assert d.detail["classification"] == "safe"
+    assert not d.open
+
+
+def test_password_from_unrecovered_random_rotates():
+    p = password_plan(ref("random_password.db.result", "random_password.db"),
+                      [rc("random_password.db", "random_password", ["create"])], [cfg("random_password.db", "random_password")])
+    ds = collect(p, {"random_password.db": (None, "no consumer")}, {}, {})
+    d = by_kind(ds, "credential_rotation")["aws_db_instance.db"]
+    assert d.detail["classification"] == "rotates" and d.open
+    unrec = by_kind(ds, "unrecovered_value")["random_password.db"]
+    assert unrec.affected == [{"address": "aws_db_instance.db", "action": "update"}]
+
+
+def test_password_from_unrecovered_variable_rotates():
+    d = rotation(password_plan(ref("var.db_password")), {}, {"db_password": {"recovered": False}})
+    assert d.detail["classification"] == "rotates"
+
+
+def test_password_from_recovered_variable_is_safe():
+    d = rotation(password_plan(ref("var.db_password")), {}, {"db_password": {"recovered": True, "from": []}})
+    assert d.detail["classification"] == "safe"
+
+
+def test_password_from_user_variable_is_unknown_and_open():
+    d = rotation(password_plan(ref("var.db_password")), {}, {})
+    assert d.detail["classification"] == "unknown" and d.open
+
+
+def test_non_secret_update_is_not_a_rotation():
+    p = plan([rc("aws_s3_bucket.b", "aws_s3_bucket", ["update"], {"force_destroy": None}, {"force_destroy": False})],
+             [cfg("aws_s3_bucket.b", "aws_s3_bucket")])
+    assert not by_kind(collect(p, {}, {}, {}), "credential_rotation")
+
+
+def test_unrecovered_variable_lists_consumers_and_placeholder():
+    p = plan(
+        [rc("aws_ssm_parameter.p", "aws_ssm_parameter", ["update"], {"name": "/a"}, {"name": "/TFNDVAR00env"}),
+         rc("module.app.aws_iam_role.r", "aws_iam_role", ["update"], {"name": "a"}, {"name": "b"})],
+        [cfg("aws_ssm_parameter.p", "aws_ssm_parameter", {"name": ref("var.env")})],
+    )
+    p["configuration"]["root_module"]["module_calls"] = {
+        "app": {"expressions": {"name": ref("var.env")},
+                "module": {"resources": [cfg("aws_iam_role.r", "aws_iam_role", {"name": ref("var.name")})]}}}
+    d = by_kind(collect(p, {}, {"env": {"recovered": False}}, {"env": "TFNDVAR00env"}), "unrecovered_value")["var.env"]
+    assert d.open
+    assert d.detail["placeholder"] == "TFNDVAR00env"
+    assert {x["address"] for x in d.affected} == {"aws_ssm_parameter.p", "module.app.aws_iam_role.r"}
+
+
+def test_plan_blocked_from_json_diagnostic():
+    stream = (
+        '{"type":"diagnostic","diagnostic":{"severity":"error","summary":"Invalid for_each argument",'
+        '"detail":"The \\"for_each\\" set includes values derived from resource attributes...",'
+        '"range":{"filename":"main.tf","start":{"line":42}},'
+        '"snippet":{"context":"resource \\"aws_ssm_parameter\\" \\"per_vpc\\"",'
+        '"values":[{"traversal":"aws_vpc.main.id","statement":"is a string, known only after apply"}]}}}\n'
+        '{"type":"diagnostic","diagnostic":{"severity":"error","summary":"Unsupported argument","detail":"x"}}\n'
+    )
+    ds = plan_blocked(parse_json_stream(stream))
+    assert len(ds) == 1
+    d = ds[0]
+    assert (d.kind, d.address, d.open) == ("plan_blocked", "aws_ssm_parameter.per_vpc", True)
+    assert d.detail["depends_on"] == ["aws_vpc.main"]
+    assert d.detail["file"] == "main.tf:42"

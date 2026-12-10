@@ -10,7 +10,9 @@ import sys
 from pathlib import Path
 
 from . import __version__, log
+from . import addr as A
 from .commit import commit
+from .decisions import EXIT_DECISIONS, collect, plan_blocked
 from .harvest import Harvested, load_sources, parse_overrides
 from .localvals import recover
 from .plan import PlanIndex
@@ -75,14 +77,19 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         try:
             tf.plan(planfile)
         except TerraformError as e:
-            log.warn(str(e))
-            if rnd == 1:
-                log.warn("the configuration has to plan before terrafound can enumerate it; fix the errors above "
-                         "(missing -var/-var-file values, provider credentials) and retry")
+            if rnd > 1:
+                log.warn(str(e))
+                break
+            blocked = _first_plan(tf, planfile, e, harvested, imported, sources)
+            if blocked is None:
+                pass
+            elif blocked:
+                write(out, summarize({}), resolutions, {}, imported, sources, ns.tf, {}, blocked)
+                log.warn(f"the configuration doesn't plan against empty state; see {out / 'report.md'}")
+                return EXIT_DECISIONS
+            else:
                 return 2
-            break
         idx = PlanIndex.load(tf.show(planfile), default_region=aws.default_region if aws else ns.region)
-        from .tf import state_instances
 
         others = None
         if not ns.no_other_lookups:
@@ -144,10 +151,12 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         if locals_:
             log.info(f"recovering {len(locals_)} local-only values (random_*) from their consumers")
             local = recover(tf, locals_, {a: h.id for a, h in harvested.items() if any(p.address == a for p in locals_)})
-            for a, (rid, _) in local.items():
+            for a, (rid, note) in local.items():
                 if rid:
                     imported[a] = rid
                     sources[a] = "consumer-probe"
+                elif a in resolutions:
+                    resolutions[a].note = f"not recovered: {note}"
 
     var_report: dict = {}
     if var_sentinels:
@@ -158,11 +167,42 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.warn("final plan failed; state is still written")
         return 1
     summary = summarize(final)
-    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report)
+    decisions = collect(final, local, var_report, var_sentinels)
+    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions)
     fp = {k: len(v) for k, v in summary.items()}
+    n_open = sum(d.open for d in decisions)
     log.info(f"done: {len(imported)} imported; final plan {fp['create']} create, {fp['update']} update, "
-             f"{fp['replace']} replace, {fp['delete']} destroy. Report: {md}")
+             f"{fp['replace']} replace, {fp['delete']} destroy; {n_open} decisions open. Report: {md}")
+    if n_open:
+        return EXIT_DECISIONS
     return 0 if not (fp["replace"] or fp["delete"]) else 3
+
+
+def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: dict[str, Harvested],
+                imported: dict[str, str], sources: dict[str, str]) -> list | None:
+    """Handle a failed first plan. Returns None once the plan succeeds, plan_blocked decisions if
+    for_each/count keys depend on unknown values, or [] for any other error."""
+    blocked = plan_blocked(err.diagnostics)
+    if not blocked:
+        log.warn(str(err))
+        log.warn("the configuration has to plan before terrafound can enumerate it; fix the errors above "
+                 "(missing -var/-var-file values, provider credentials) and retry")
+        return []
+    deps = {x for b in blocked for x in b.detail["depends_on"]}
+    seeds = {a: h.id for a, h in harvested.items()
+             if (pa := A.try_parse(a)) and pa.mode == "managed" and pa.config_key in deps}
+    if not seeds:
+        return blocked
+    log.info(f"plan is blocked on {', '.join(sorted(deps))}; importing {len(seeds)} known IDs for it first")
+    res = commit(tf, seeds)
+    for a, rid in res.imported.items():
+        imported[a] = rid
+        sources[a] = harvested[a].source
+    try:
+        tf.plan(planfile)
+        return None
+    except TerraformError as e:
+        return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources)
 
 
 _MISSING_VAR = re.compile(r'variable "([^"]+)"')

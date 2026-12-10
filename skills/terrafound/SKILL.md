@@ -45,7 +45,19 @@ ambiguous matches, and judging whether the final plan is safe.
    generated `imports.tf` without importing anything. Add `--import-only` to have only
    `terraform import` write state (slower). terrafound never runs `apply` in either mode.
 
-3. **Read `terrafound-out/<dir>/report.md`** (and `report.json` for structure). Work each section:
+3. **Read `terrafound-out/<dir>/report.md`** (and `report.json` for structure). Exit code 4 means
+   the report has open items under **Needs a decision** (`decisions` in `report.json`). Each one
+   says what applying as-is would do, which resources it affects, and the options. Work through
+   every one with the user before cut-over. Never choose an option that rotates a credential or
+   replaces a resource without the user's explicit approval.
+   - `plan_blocked`: the config doesn't plan against empty state (`for_each`/`count` keys depend on
+     another resource). Pass that resource's IDs with `--ids`; terrafound imports them first.
+   - `unrecoverable_local`, `unrecovered_value`: applying generates a new value; the item lists
+     what uses it.
+   - `credential_rotation`: an update to a password-type argument. `rotates` and `unknown` need
+     the user; `safe` ones are listed under "Checked and safe".
+
+   Then work the other sections:
    - **Not imported, `ambiguous`**: terrafound found several matching objects and lists them.
      Describe each candidate (`aws ... describe-*`) and compare with the planned values in the
      report: tags, parent IDs, creation time, the Terraform user agent in CloudTrail. Write the

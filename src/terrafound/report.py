@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from .decisions import Decision
 from .resolve import Resolution
 
 
@@ -37,10 +38,13 @@ def summarize(plan: dict) -> dict:
 
 
 def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], local: dict, imported: dict[str, str],
-          sources: dict[str, str], tf_bin: str, variables: dict | None = None) -> Path:
+          sources: dict[str, str], tf_bin: str, variables: dict | None = None,
+          decisions: list[Decision] | None = None) -> Path:
     by_addr = resolutions
+    decisions = decisions or []
     report = {
         "state": str(out_dir / "terraform.tfstate"),
+        "decisions": [d.to_json() for d in decisions],
         "imported": len(imported),
         "imported_by_source": dict(Counter(sources.get(a, "?").split(":")[0] for a in imported)),
         "final_plan": {k: len(v) for k, v in summary.items()},
@@ -63,6 +67,33 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         f"- **Final plan:** {fp['create']} to create, {fp['update']} to update, {fp['replace']} to replace, {fp['delete']} to destroy",
         "",
     ]
+    open_ = [d for d in decisions if d.open]
+    if any(d.kind == "unrecovered_value" and d.address.startswith("var.") for d in open_):
+        lines += ["> **The final plan uses placeholder values for missing variables and can't be applied.** "
+                  "See the decisions below.", ""]
+    if open_:
+        lines += ["## Needs a decision", "",
+                  f"{len(open_)} item{'s' if len(open_) != 1 else ''} below would change or break something if you "
+                  "applied as-is. Resolve each one before using this state.", ""]
+        for d in open_:
+            lines.append(f"### `{d.address}` ({d.kind.replace('_', ' ')})")
+            lines += ["", d.consequence, ""]
+            changed = [x for x in d.affected if x["action"] != "no change"]
+            if changed:
+                lines.append("Affected: " + ", ".join(f"`{x['address']}` ({x['action']})" for x in changed[:20])
+                             + (f" and {len(changed) - 20} more" if len(changed) > 20 else ""))
+                lines.append("")
+            if d.detail.get("error"):
+                lines += [f"Error: {d.detail['error']} at `{d.detail.get('file')}`", ""]
+            if d.options:
+                lines.append("Options:")
+                lines += [f"{i}. {o}" for i, o in enumerate(d.options, 1)]
+                lines.append("")
+    safe = [d for d in decisions if not d.open]
+    if safe:
+        lines += ["## Checked and safe", ""]
+        lines += [f"- `{d.address}`: {d.consequence}" for d in safe]
+        lines.append("")
     if fp["replace"] or fp["delete"]:
         lines += ["> **Do not apply.** The plan replaces or destroys real resources. Fix the items below first.", ""]
     if summary["replace"]:
