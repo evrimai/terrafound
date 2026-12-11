@@ -46,6 +46,7 @@ CTX = Ctx(account_id="111122223333", partition="aws", region="us-east-1")
         ("aws_budgets_budget", {"name": "monthly"}, "111122223333:monthly"),
         ("aws_eks_node_group", {"cluster_name": "c", "node_group_name": "ng"}, "c:ng"),
         ("aws_sqs_queue", {"url": "https://sqs.us-east-1.amazonaws.com/1/q"}, "https://sqs.us-east-1.amazonaws.com/1/q"),
+        ("aws_sqs_queue_policy", {"queue_url": "https://sqs.us-east-1.amazonaws.com/1/q"}, "https://sqs.us-east-1.amazonaws.com/1/q"),
         ("aws_iam_account_password_policy", {}, "iam-account-password-policy"),
         ("aws_api_gateway_account", {}, "api-gateway-account"),
         ("aws_apigatewayv2_domain_name", {"domain_name": "api.evrim.ai"}, "api.evrim.ai"),

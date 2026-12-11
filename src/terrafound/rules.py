@@ -341,6 +341,7 @@ RULES: dict[str, Rule] = {
     "aws_s3_account_public_access_block": lambda v, c: v["account_id"] or c.account_id,
     # Messaging, logs, params, secrets
     "aws_sqs_queue": attr("url"),
+    "aws_sqs_queue_policy": attr("queue_url"),
     "aws_sns_topic": sns_topic_arn,
     "aws_sns_topic_policy": lambda v, c: v["arn"],
     "aws_cloudwatch_log_group": attr("name"),

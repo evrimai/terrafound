@@ -35,6 +35,7 @@ STATE_ONLY: dict[str, list[str]] = {
     "aws_cloudfront_distribution": ["retain_on_delete", "wait_for_deployment"],
     "aws_cloudfront_function": ["publish"],
     "aws_instance": ["user_data_replace_on_change"],
+    "aws_launch_template": ["update_default_version"],
     "aws_lambda_function": ["publish", "skip_destroy", "replace_security_groups_on_destroy"],
     "aws_backup_vault": ["force_destroy"],
     "aws_route53_zone": ["force_destroy"],

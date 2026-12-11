@@ -171,6 +171,7 @@ MATCHED_ON = {
     "aws_flow_log": "resource ID",
     "aws_acm_certificate": "domain name and SANs",
     "aws_sqs_queue": "queue name",
+    "aws_cloudwatch_event_rule": "name_prefix",
     "aws_route53_zone": "zone name and visibility",
     "aws_lb": "name or name_prefix",
     "aws_alb": "name or name_prefix",
@@ -644,6 +645,20 @@ def l_sqs(a: Aws, v: V, region: str, p, idx) -> list[str]:
         return []
 
 
+def l_event_rule(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    prefix = v["name_prefix"]
+    if v["name"] or not prefix:
+        return []
+    bus = v["event_bus_name"]
+    kw = {"NamePrefix": prefix}
+    if bus and bus != "default":
+        kw["EventBusName"] = bus
+    rules = a.paginate("events", region, "list_rules", "Rules", **kw)
+    if bus and bus != "default":
+        return [f"{bus}/{r['Name']}" for r in rules if r.get("Name")]
+    return [r["Name"] for r in rules if r.get("Name")]
+
+
 def l_event_target(a: Aws, v: V, region: str, p, idx) -> list[str]:
     rule, arn = v["rule"], v["arn"]
     if not rule or not arn or v["target_id"]:
@@ -854,6 +869,7 @@ LOOKUPS: dict[str, Callable] = {
     "aws_ce_anomaly_monitor": l_anomaly_monitor,
     "aws_ce_anomaly_subscription": l_anomaly_sub,
     "aws_sqs_queue": l_sqs,
+    "aws_cloudwatch_event_rule": l_event_rule,
     "aws_cloudwatch_event_target": l_event_target,
     "aws_route53_zone": l_route53_zone,
     "aws_lb": l_lb,

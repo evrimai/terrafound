@@ -375,3 +375,16 @@ def test_name_prefix_lookups_for_eks_resources():
     assert l_iam_policy(a, V({"name_prefix": "evrim-eks-encryption-"}), "us-east-1", None, None) == ["arn:aws:iam::1:policy/evrim-eks-encryption-202510"]
     assert l_eks_node_group(a, V({"cluster_name": "evrim-eks-cluster", "node_group_name_prefix": "karpenter-"}), "us-east-1", None, None) == ["evrim-eks-cluster:karpenter-202510"]
     assert l_launch_template(a, V({"name_prefix": "karpenter-"}), "us-east-1", None, None) == ["lt-123"]
+
+
+def test_event_rule_name_prefix_lookup():
+    from terrafound.aws import l_event_rule
+
+    class FakeEvents:
+        def paginate(self, svc, region, op, key, **kw):
+            assert (svc, op) == ("events", "list_rules")
+            return [{"Name": kw["NamePrefix"] + "202510"}]
+
+    e = FakeEvents()
+    assert l_event_rule(e, V({"name_prefix": "KarpenterSpot-"}), "us-east-1", None, None) == ["KarpenterSpot-202510"]
+    assert l_event_rule(e, V({"name_prefix": "KarpenterSpot-", "event_bus_name": "custom"}), "us-east-1", None, None) == ["custom/KarpenterSpot-202510"]
