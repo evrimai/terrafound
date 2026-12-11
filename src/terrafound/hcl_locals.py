@@ -20,7 +20,7 @@ _LOCALS = re.compile(r"(?m)^[ \t]*locals[ \t]*\{")
 _ASSIGN = re.compile(r"[ \t]*([A-Za-z_][\w-]*)[ \t]*=(?!=)")
 
 
-def _strip_comments(text: str) -> str:
+def strip_comments(text: str) -> str:
     """Blank out comments, keeping strings (which can contain # and //) intact."""
     out, i, n = [], 0, len(text)
     while i < n:
@@ -36,14 +36,16 @@ def _strip_comments(text: str) -> str:
             i = n if j < 0 else j
         elif text.startswith("/*", i):
             j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
+            j = n if j < 0 else j + 2
+            out.append("\n" * text.count("\n", i, j))
+            i = j
         else:
             out.append(c)
             i += 1
     return "".join(out)
 
 
-def _block_body(text: str, start: int) -> tuple[str, int]:
+def block_body(text: str, start: int) -> tuple[str, int]:
     """Text between the `{` at `start` and its matching `}` (string contents are skipped)."""
     depth, i, n = 0, start, len(text)
     while i < n:
@@ -111,11 +113,11 @@ def module_locals(module_dir: Path) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
     for f in sorted(module_dir.glob("*.tf")):
         try:
-            text = _strip_comments(f.read_text(errors="replace"))
+            text = strip_comments(f.read_text(errors="replace"))
         except OSError:
             continue
         for m in _LOCALS.finditer(text):
-            body, _ = _block_body(text, m.end() - 1)
+            body, _ = block_body(text, m.end() - 1)
             for name, expr in _assignments(body).items():
                 out.setdefault(name, set()).update(_REF.findall(expr))
     return out

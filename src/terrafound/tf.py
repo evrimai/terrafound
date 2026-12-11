@@ -63,6 +63,7 @@ class Terraform:
     var_args: list[str] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
     parallelism: int = 20
+    workspace: str | None = None
     root_outputs: list[str] = field(default_factory=list)
     # address -> attributes terrafound set in state itself, for the report
     state_edits: dict[str, set[str]] = field(default_factory=dict)
@@ -78,6 +79,8 @@ class Terraform:
 
     @property
     def state_path(self) -> Path:
+        if self.workspace:
+            return self.workdir / "workspaces" / self.workspace / "terraform.tfstate"
         return self.workdir / "terraform.tfstate"
 
     @property
@@ -94,6 +97,8 @@ class Terraform:
         e["TF_IN_AUTOMATION"] = "1"
         e["TF_INPUT"] = "0"
         e.pop("TF_WORKSPACE", None)
+        if self.workspace:
+            e["TF_WORKSPACE"] = self.workspace
         e.update(self.extra_env)
         return e
 
@@ -104,7 +109,8 @@ class Terraform:
             MARKER + " removed when it exits. Points state at a local scratch file.\n"
             "terraform {\n"
             '  backend "local" {\n'
-            f"    path = {json.dumps(str(self.state_path))}\n"
+            f"    path          = {json.dumps(str(self.workdir / 'terraform.tfstate'))}\n"
+            f"    workspace_dir = {json.dumps(str(self.workdir / 'workspaces'))}\n"
             "  }\n"
             "}\n"
         )
@@ -143,7 +149,7 @@ class Terraform:
         except (OSError, ValueError):
             b = {}
         path = (b.get("config") or {}).get("path")
-        if b.get("type") != "local" or not path or Path(path).resolve() != self.state_path:
+        if b.get("type") != "local" or not path or Path(path).resolve() != self.workdir / "terraform.tfstate":
             self.cleanup()
             raise SystemExit(
                 f"terrafound: `{self.binary} init` configured backend {b.get('type') or '?'!r} "
@@ -249,6 +255,7 @@ class Terraform:
 
     def write_state(self, state: dict) -> None:
         state["serial"] = int(state.get("serial", 0)) + 1
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=2))
         tmp.replace(self.state_path)

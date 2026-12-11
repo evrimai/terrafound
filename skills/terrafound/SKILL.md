@@ -92,6 +92,29 @@ ambiguous matches, and judging whether the final plan is safe.
    - `terraform init -reconfigure`, then `terraform plan`. It must match the report. Hand the plan to
      the user to review and apply.
 
+## Fixing blocked items
+
+Exit code 6 means the report has a **Blocked** section: problems in the configuration, each with
+its file and line. Items marked "stops the run" stopped terrafound before `init`. Fix each one,
+usually with a temporary `zz_terrafound_fix_override.tf` in the root module that you delete after the
+rebuild (never point a `backend` at anything from it), then run `rebuild` again.
+
+- `registry_module`: point `source` at the module's git repository with the same version
+  (`git::https://...?ref=v1.2.0`). Ask the user for the repository if you can't find it.
+- `remote_state_hcp`: rebuild the workspace it reads first, then override this data source with
+  `backend = "local"` and `config = { path = "<that rebuild's terraform.tfstate>" }`.
+- `tfe_usage`: replace the values with constants the user confirms.
+- `hcp_call`: replace the value. For an OIDC provider's `tls_certificate`, override the provider's
+  `thumbprint_list` with the live value from `aws iam get-open-id-connect-provider`.
+- `workspace_name` / `workspace_selector`: pass `--workspace NAME`; ask the user which workspace
+  this directory was deployed as.
+- `lookup_scope`: lookups ran in one account. Check the IDs found for resources on that provider,
+  or rebuild with `--profile` for its account.
+- `no_lockfile`: ask the user for the lock file from CI or pin provider versions; otherwise expect
+  provider-version drift in the plan.
+- Missing variables: list the unrecovered ones to the user. Names built from them will be wrong
+  until they supply the values.
+
 ## Multiple workspaces
 
 Rebuild each root module separately with its own `--out`. If one reads another through

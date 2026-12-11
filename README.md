@@ -101,6 +101,7 @@ terrafound rebuild DIR
   --ids FILE              manual `address id` lines or a JSON object (highest priority)
   --profile P --region R  AWS profile and default region for lookups and for terraform
   --dry-run               resolve one round and write imports.tf without importing
+  --workspace NAME        workspace name, for configs that use terraform.workspace
   --import-only           write state with `terraform import`, one resource at a time (slower);
                           random_password/random_string still go through a plan to keep them off argv
   --out DIR               output directory (default ./terrafound-out/<dir>)
@@ -118,6 +119,10 @@ there.
   from another resource will fail against an empty state. Pass those IDs with `--ids`, or
   hardcode the keys for the run.
 - `tls_private_key` cannot be imported. Terraform will create a new key.
+- Anything that calls HCP Terraform during a plan (private registry modules,
+  `terraform_remote_state` with the `remote` backend, `tfe_*`, a `tls_certificate` on
+  app.terraform.io for OIDC) fails while it is down. terrafound reports these before it starts,
+  with the file and line, so you can replace them with a temporary override file.
 - AWS does not return write-only arguments such as RDS `master_password` or ElastiCache
   `auth_token`. The plan will show them as updates, and applying those updates rotates the
   credential.
