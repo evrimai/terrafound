@@ -138,6 +138,7 @@ def _sources(idx: PlanIndex, address: str, arg: str) -> tuple[set[str], set[str]
     refs: set[str] = set()
     _collect(((cfg.get("expressions") or {}).get(arg)) or {}, refs)
     prefix = "".join(f"module.{m.name}." for m in a.modules)
+    refs = idx.through_locals(prefix, refs)
     randoms, root_vars, module_var = set(), set(), False
     for r in refs:
         parts = r.split(".")
@@ -261,8 +262,8 @@ def unconfirmed_matches(idx: PlanIndex, resolutions: dict) -> list[Decision]:
 
 
 def collect(final: dict, local: dict, variables: dict, sentinels: dict[str, str],
-            resolutions: dict | None = None) -> list[Decision]:
-    idx = PlanIndex.load(final)
+            resolutions: dict | None = None, locals_: dict | None = None) -> list[Decision]:
+    idx = PlanIndex.load(final, locals_=locals_)
     return (unconfirmed_matches(idx, resolutions or {}) + unrecoverable_local(idx)
             + unrecovered_values(idx, local, variables, sentinels) + credential_rotations(idx, local, variables)
             + replacements(idx))
