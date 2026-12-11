@@ -124,10 +124,10 @@ def unrecovered_values(idx: PlanIndex, local: dict, variables: dict, sentinels: 
 
 
 # Arguments providers can't read back. An update to one sends the configured value to the API.
-SECRET_ARG = re.compile(r"(^|_)(password|passwd|auth_token|secret_key|private_key|token)$|_wo$")
+SECRET_ARG = re.compile(r"(^|_)(password|passwd|auth_token|secret_key|private_key|token)$|_wo(_version)?$")
 
 
-_RANDOM_TYPES = ("random_password", "random_string", "random_id", "random_uuid", "random_integer", "random_pet")
+_RANDOM_TYPES = ("random_password", "random_string", "random_id", "random_bytes", "random_uuid", "random_integer", "random_pet")
 
 
 def _sources(idx: PlanIndex, address: str, arg: str) -> tuple[set[str], set[str], bool]:

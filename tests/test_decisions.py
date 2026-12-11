@@ -161,3 +161,15 @@ def test_replace_caused_by_an_unimported_dependency_says_so():
     d = by_kind(collect(p, {}, {}, {}), "replace")["module.network.aws_nat_gateway.nat[0]"]
     assert "`module.network.aws_eip.nat[0]`, not imported yet" in d.consequence
     assert "ignore_changes" not in " ".join(d.options)
+
+
+def test_write_only_version_update_flags_credential_rotation():
+    p = plan(
+        [rc("vercel_project_environment_variable.tok", "vercel_project_environment_variable", ["update"],
+            {"value_wo_version": None}, {"value_wo_version": 1})],
+        [cfg("vercel_project_environment_variable.tok", "vercel_project_environment_variable")],
+    )
+    ds = by_kind(collect(p, {}, {}, {}), "credential_rotation")
+    assert "vercel_project_environment_variable.tok" in ds
+    assert ds["vercel_project_environment_variable.tok"].open
+    assert ds["vercel_project_environment_variable.tok"].detail["argument"] == "value_wo_version"
