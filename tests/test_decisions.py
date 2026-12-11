@@ -144,3 +144,20 @@ def test_eks_bootstrap_flag_is_set_in_state():
         {"access_config": [{}]}, None, None)
     assert _patch_nested(attrs, p, "access_config", "bootstrap_cluster_creator_admin_permissions") == 1
     assert attrs["access_config"][0]["bootstrap_cluster_creator_admin_permissions"] is False
+
+
+def test_replace_caused_by_an_unimported_dependency_says_so():
+    p = plan(
+        [dict(rc("module.network.aws_nat_gateway.nat[0]", "aws_nat_gateway", ["delete", "create"], {}, {}),
+              change={"actions": ["delete", "create"], "before": {}, "after": {}, "after_unknown": {},
+                      "replace_paths": [["allocation_id"]]}),
+         rc("module.network.aws_eip.nat[0]", "aws_eip", ["create"])],
+        [],
+    )
+    p["configuration"]["root_module"]["module_calls"] = {"network": {"module": {"resources": [
+        cfg("aws_nat_gateway.nat", "aws_nat_gateway", {"allocation_id": ref("aws_eip.nat[0].id", "aws_eip.nat[0]", "aws_eip.nat")}),
+        cfg("aws_eip.nat", "aws_eip"),
+    ]}}}
+    d = by_kind(collect(p, {}, {}, {}), "replace")["module.network.aws_nat_gateway.nat[0]"]
+    assert "`module.network.aws_eip.nat[0]`, not imported yet" in d.consequence
+    assert "ignore_changes" not in " ".join(d.options)

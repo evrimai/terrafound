@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import addr as A
-from .plan import PlanIndex
+from .plan import PlanIndex, _absolute, _normalize
 from .rules import RECOVERABLE_LOCAL, UNRECOVERABLE
 
 EXIT_DECISIONS = 4
@@ -210,6 +210,26 @@ def credential_rotations(idx: PlanIndex, local: dict, variables: dict) -> list[D
     return out
 
 
+def _not_imported_sources(idx: PlanIndex, address: str, replace_paths: list) -> list[str]:
+    """Planned creates that the replaced arguments' configured values come from."""
+    a = A.try_parse(address)
+    cfg = idx.config_resources.get(a.config_key) if a else None
+    if not cfg:
+        return []
+    prefix = "".join(f"module.{m.name}." for m in a.modules)
+    refs: set[str] = set()
+    for p in replace_paths:
+        if p:
+            _collect(((cfg.get("expressions") or {}).get(str(p[0]))) or {}, refs)
+    keys = {_absolute(prefix, r) for r in idx.through_locals(prefix, refs) if _normalize(r)}
+    out = []
+    for other, rc in sorted(idx.changes.items()):
+        o = A.try_parse(other)
+        if o and o.config_key in keys and (rc.get("change") or {}).get("actions") == ["create"]:
+            out.append(other)
+    return out
+
+
 def replacements(idx: PlanIndex) -> list[Decision]:
     out = []
     for address, rc in sorted(idx.changes.items()):
@@ -223,6 +243,13 @@ def replacements(idx: PlanIndex) -> list[Decision]:
             options = ["Find out why the configuration no longer has it; if it shouldn't be managed here, remove it "
                        "from the rebuilt state with `terraform state rm`.",
                        "If the address changed, move it with `terraform state mv` or a `moved {}` block."]
+        elif waiting := _not_imported_sources(idx, address, ch.get("replace_paths") or []):
+            consequence = (f"Applying destroys and recreates `{address}` because of "
+                           f"{', '.join(f'`{p}`' for p in paths)}, which comes from "
+                           f"{', '.join(f'`{w}`' for w in waiting)}, not imported yet. This resolves once "
+                           f"{'it is' if len(waiting) == 1 else 'they are'} imported.")
+            options = [f"Resolve {', '.join(f'`{w}`' for w in waiting)} first (see its own entry, or pass its ID "
+                       "with `--ids`), then run `rebuild` again."]
         else:
             consequence = (f"Applying destroys and recreates `{address}`"
                            + (f" because of {', '.join(f'`{p}`' for p in paths)}" if paths else "") + ".")
