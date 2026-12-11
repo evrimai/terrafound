@@ -35,10 +35,13 @@ class PlanIndex:
     var_refs: dict[str, set[str]] = field(default_factory=dict)  # root resource key or "module.x" -> root variables it uses
     changes: dict[str, dict] = field(default_factory=dict)  # address -> resource_change
     default_region: str | None = None
+    locals_: dict[str, dict[str, set[str]]] = field(default_factory=dict)  # module prefix -> local -> refs
 
     @classmethod
-    def load(cls, raw: dict, default_region: str | None = None) -> "PlanIndex":
-        idx = cls(raw=raw, default_region=default_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"))
+    def load(cls, raw: dict, default_region: str | None = None,
+             locals_: dict[str, dict[str, set[str]]] | None = None) -> "PlanIndex":
+        idx = cls(raw=raw, default_region=default_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"),
+                  locals_=locals_ or {})
         root = (raw.get("configuration") or {}).get("root_module") or {}
         idx._walk(root, "")
         for rc in raw.get("resource_changes", []):
@@ -56,6 +59,7 @@ class PlanIndex:
                     _collect_refs(r[e], refs)
             for d in r.get("depends_on") or []:
                 refs.add(d)
+            refs = self.through_locals(prefix, refs)
             self.references[key] = {_absolute(prefix, x) for x in refs if _normalize(x)}
             if not prefix:
                 self.var_refs[key] = _var_names(refs)
@@ -63,6 +67,7 @@ class PlanIndex:
         for o in (mod.get("outputs") or {}).values():
             refs = set()
             _collect_refs(o.get("expression") or {}, refs)
+            refs = self.through_locals(prefix, refs)
             outs |= {_absolute(prefix, x) for x in refs if _normalize(x)}
         self.module_outputs[prefix.rstrip(".")] = outs
         for name, call in (mod.get("module_calls") or {}).items():
@@ -72,8 +77,24 @@ class PlanIndex:
                 for e in ("count_expression", "for_each_expression"):
                     if call.get(e):
                         _collect_refs(call[e], refs)
+                refs = self.through_locals(prefix, refs)
                 self.var_refs[f"module.{name}"] = _var_names(refs)
             self._walk(call.get("module") or {}, f"{prefix}module.{name}.")
+
+    def through_locals(self, prefix: str, refs: set[str]) -> set[str]:
+        """`refs` plus everything the locals among them refer to, transitively."""
+        table = self.locals_.get(prefix) or {}
+        out, stack, seen = set(refs), [r for r in refs if r.startswith("local.")], set()
+        while stack:
+            name = stack.pop().split(".")[1].split("[")[0]
+            if name in seen:
+                continue
+            seen.add(name)
+            for r in table.get(name, ()):
+                out.add(r)
+                if r.startswith("local."):
+                    stack.append(r)
+        return out
 
     def pending(self, in_state: set[str]) -> list[Pending]:
         out = []

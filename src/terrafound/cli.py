@@ -13,6 +13,7 @@ from . import __version__, log
 from . import addr as A
 from .commit import commit
 from .decisions import EXIT_DECISIONS, collect, plan_blocked
+from .hcl_locals import locals_index
 from .harvest import Harvested, load_sources, parse_overrides
 from .localvals import patch_inputs, drop_leftover_sentinels, is_sentinel, recover
 from .plan import PlanIndex
@@ -71,6 +72,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.info(f"harvested {len(harvested)} address/ID pairs from {len(ns.source or []) + len(ns.ids or [])} files")
 
     tf.init()
+    local_refs = locals_index(tf.root, tf.workdir / "tf-data")
     drop_leftover_sentinels(tf)
     var_sentinels, plan_err = ({}, None) if ns.no_probe_vars else _sentinel_missing_vars(tf, out)
     resolutions: dict[str, Resolution] = {}
@@ -102,7 +104,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
                 return EXIT_DECISIONS
             else:
                 return 2
-        idx = PlanIndex.load(tf.show(planfile), default_region=aws.default_region if aws else ns.region)
+        idx = PlanIndex.load(tf.show(planfile), default_region=aws.default_region if aws else ns.region, locals_=local_refs)
         tf.root_outputs = sorted(((idx.raw.get("configuration") or {}).get("root_module") or {}).get("outputs") or {})
 
         others = None
@@ -166,7 +168,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
 
     local: dict = {}
     if idx is not None and not ns.skip_local_values:
-        idx = PlanIndex.load(_plan(tf, out / "pre-local.tfplan") or idx.raw, default_region=idx.default_region)
+        idx = PlanIndex.load(_plan(tf, out / "pre-local.tfplan") or idx.raw, default_region=idx.default_region,
+                             locals_=local_refs)
         locals_ = [p for p in idx.pending(tf.state_addresses()) if p.type in RECOVERABLE_LOCAL]
         if locals_:
             log.info(f"recovering {len(locals_)} local-only values (random_*) from their consumers")
@@ -187,7 +190,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         log.warn("final plan failed; state is still written")
         return 1
     summary = summarize(final)
-    decisions = collect(final, local, var_report, var_sentinels, resolutions)
+    decisions = collect(final, local, var_report, var_sentinels, resolutions, local_refs)
     md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions, tf.state_edits)
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
