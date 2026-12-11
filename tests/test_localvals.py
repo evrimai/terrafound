@@ -143,6 +143,20 @@ def test_random_id_rejects_wrong_length_and_garbage():
     assert _to_import_id(pr, "dec", str(2 ** 300)) is None
 
 
+def test_random_bytes_round_trip():
+    from terrafound.localvals import is_sentinel
+
+    p = pending("random_bytes.sess", "random_bytes", {"length": 32})
+    pr = _sentinel(p, 5)
+    assert pr is not None and set(pr.forms) == {"base64", "hex"}
+    assert is_sentinel("random_bytes", {"base64": pr.sentinel})
+    raw = bytes(range(10, 42))
+    want = base64.b64encode(raw).decode()
+    assert _to_import_id(pr, "base64", want) == want
+    assert _to_import_id(pr, "hex", raw.hex()) == want
+    assert _to_import_id(pr, "hex", "abcd") is None
+
+
 def test_is_sentinel_recognizes_every_probe_form():
     from terrafound.localvals import is_sentinel
 

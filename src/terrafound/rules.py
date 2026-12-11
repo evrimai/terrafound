@@ -200,6 +200,16 @@ def budgets(v: V, c: Ctx) -> str | None:
     return f"{acct}:{name}" if name and acct else None
 
 
+def network_acl_rule_id(v: V, c: Ctx) -> str | None:
+    nacl = v["network_acl_id"]
+    num = v.values.get("rule_number")
+    proto = v["protocol"]
+    if not nacl or num is None or proto is None or v.unknown.get("rule_number") is True or v.unknown.get("egress") is True:
+        return None
+    egress = "true" if v.values.get("egress") else "false"
+    return f"{nacl}:{num}:{proto}:{egress}"
+
+
 def _k8s_meta(namespaced: bool) -> Rule:
     def rule(v: V, c: Ctx) -> str | None:
         meta = v.values.get("metadata")
@@ -392,8 +402,15 @@ RULES: dict[str, Rule] = {
     "aws_sfn_state_machine": attr("arn"),
     "aws_api_gateway_rest_api": attr("id"),
     "aws_api_gateway_account": lambda v, c: "api-gateway-account",
+    "aws_apigatewayv2_domain_name": attr("domain_name"),
     "aws_ec2_tag": fmt("{resource_id},{key}"),
+    "aws_network_acl_rule": network_acl_rule_id,
+    "aws_lb_listener_certificate": fmt("{listener_arn}_{certificate_arn}"),
     "aws_wafv2_web_acl_association": fmt("{resource_arn},{web_acl_arn}"),
+    "aws_wafv2_web_acl_logging_configuration": attr("resource_arn"),
+    "aws_codeartifact_domain": fmt("arn:{partition}:codeartifact:{region}:{account_id}:domain/{domain}"),
+    "aws_codeartifact_repository": fmt("arn:{partition}:codeartifact:{region}:{account_id}:repository/{domain}/{repository}"),
+    "tailscale_acl": lambda v, c: "acl",
     # Kubernetes / Helm / kubectl
     "kubernetes_namespace": _k8s_meta(False),
     "kubernetes_namespace_v1": _k8s_meta(False),
@@ -454,8 +471,11 @@ STATE_ID_NOT_IMPORTABLE = {
     "aws_acm_certificate_validation",
     "aws_s3_bucket_acl",
     "aws_secretsmanager_secret_version",
+    "aws_network_acl_rule",
+    "aws_lb_listener_certificate",
     "random_password",
     "random_string",
+    "random_bytes",
     "tls_private_key",
     "null_resource",
     "terraform_data",
@@ -474,10 +494,10 @@ NO_REMOTE_OBJECT_SAFE = {
 }
 
 # Local-only resources whose value can be recovered from consumers (see secrets.py).
-RECOVERABLE_LOCAL = {"random_password", "random_string", "random_id", "random_uuid", "random_integer", "random_pet"}
+RECOVERABLE_LOCAL = {"random_password", "random_string", "random_id", "random_bytes", "random_uuid", "random_integer", "random_pet"}
 
 # Types whose import ID is the secret value itself.
-SECRET_ID_TYPES = {"random_password", "random_string"}
+SECRET_ID_TYPES = {"random_password", "random_string", "random_bytes"}
 
 
 def shown_id(type_: str, rid: str | None) -> str | None:

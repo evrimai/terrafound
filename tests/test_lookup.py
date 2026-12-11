@@ -226,3 +226,21 @@ def test_new_aws_lookups_route53_hc_sns_sub_listener_rule():
     assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "TFNDVAR00oncall_email"}), "us-east-1", None, None) == ["arn:aws:sns:us-east-1:1:t:sub1"]
     assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "other@evrim.ai"}), "us-east-1", None, None) == []
     assert l_listener_rule(a, V({"listener_arn": "arn:listener/1", "priority": 100}), "us-east-1", None, None) == ["arn:rule/100"]
+
+
+def test_wafv2_lookups():
+    from terrafound.aws import LOOKUPS
+
+    class FakeWaf:
+        def client(self, svc, region=None):
+            return self
+
+        def list_web_acls(self, Scope, NextMarker=None):
+            return {"WebACLs": [{"Id": "acl-1", "Name": "evrim-production-waf"}]}
+
+        def list_ip_sets(self, Scope, NextMarker=None):
+            return {"IPSets": [{"Id": "ip-1", "Name": "incident-blocked-ips"}]}
+
+    w = FakeWaf()
+    assert LOOKUPS["aws_wafv2_web_acl"](w, V({"name": "evrim-production-waf", "scope": "REGIONAL"}), "us-east-1", None, None) == ["acl-1/evrim-production-waf/REGIONAL"]
+    assert LOOKUPS["aws_wafv2_ip_set"](w, V({"name": "incident-blocked-ips", "scope": "REGIONAL"}), "us-east-1", None, None) == ["ip-1/incident-blocked-ips/REGIONAL"]

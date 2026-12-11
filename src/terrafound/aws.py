@@ -173,6 +173,8 @@ MATCHED_ON = {
     "aws_lb_listener_rule": "listener ARN and priority",
     "aws_route53_health_check": "type and endpoint",
     "aws_sns_topic_subscription": "topic ARN and protocol",
+    "aws_wafv2_web_acl": "name and scope",
+    "aws_wafv2_ip_set": "name and scope",
     "aws_rds_cluster_instance": "cluster membership",
 }
 
@@ -640,6 +642,31 @@ def l_sns_subscription(a: Aws, v: V, region: str, p, idx) -> list[str]:
     return [s["SubscriptionArn"] for s in subs]
 
 
+def _wafv2_named(op: str, key: str):
+    def fn(a: Aws, v: V, region: str, p, idx) -> list[str]:
+        name, scope = v["name"], v["scope"]
+        if not name or not scope:
+            return []
+        r = "us-east-1" if scope == "CLOUDFRONT" else region
+        c = a.client("wafv2", r)
+        out = []
+        marker = None
+        while True:
+            kw = {"Scope": scope}
+            if marker:
+                kw["NextMarker"] = marker
+            page = getattr(c, op)(**kw)
+            for item in page.get(key) or []:
+                if item.get("Name") == name and item.get("Id"):
+                    out.append(f"{item['Id']}/{name}/{scope}")
+            marker = page.get("NextMarker")
+            if not marker:
+                break
+        return out
+
+    return fn
+
+
 def l_rds_instance(a: Aws, v: V, region: str, p, idx) -> list[str]:
     if v["identifier"] or not v["cluster_identifier"]:
         return []
@@ -690,5 +717,7 @@ LOOKUPS: dict[str, Callable] = {
     "aws_lb_listener_rule": l_listener_rule,
     "aws_route53_health_check": l_route53_health_check,
     "aws_sns_topic_subscription": l_sns_subscription,
+    "aws_wafv2_web_acl": _wafv2_named("list_web_acls", "WebACLs"),
+    "aws_wafv2_ip_set": _wafv2_named("list_ip_sets", "IPSets"),
     "aws_rds_cluster_instance": l_rds_instance,
 }

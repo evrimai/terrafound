@@ -31,6 +31,7 @@ INPUT_ATTRS = {
     "random_string": ["length", "special", "upper", "lower", "numeric", "number", "min_lower", "min_upper",
                       "min_numeric", "min_special", "override_special", "keepers"],
     "random_id": ["byte_length", "keepers", "prefix"],
+    "random_bytes": ["length", "keepers"],
     "random_uuid": ["keepers"],
 }
 
@@ -63,6 +64,13 @@ def _sentinel(p: Pending, i: int) -> Probe | None:
             "hex": raw.hex(),
             "dec": str(int.from_bytes(raw, "big")),
         })
+    if p.type == "random_bytes":
+        n = int(p.after.get("length") or 0)
+        if n < 6:
+            return None
+        raw = (tag.encode() + bytes(range(97, 97 + 26)) * 4)[:n]
+        b64 = base64.b64encode(raw).decode()
+        return Probe(p, b64, {"base64": b64, "hex": raw.hex()})
     if p.type == "random_uuid":
         s = str(uuid.UUID(int=0xF00D0000 + i))
         return Probe(p, s, {"raw": s})
@@ -81,6 +89,12 @@ def is_sentinel(type_: str, attrs: dict) -> bool:
         b64 = str(attrs.get("b64_url") or attrs.get("id") or "")
         try:
             return base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).startswith(SENTINEL_TAG)
+        except (ValueError, binascii.Error):
+            return False
+    if type_ == "random_bytes":
+        b64 = str(attrs.get("base64") or "")
+        try:
+            return base64.b64decode(b64).startswith(SENTINEL_TAG)
         except (ValueError, binascii.Error):
             return False
     if type_ == "random_uuid":
@@ -106,6 +120,19 @@ def _to_import_id(probe: Probe, form: str, value: str) -> str | None:
             if n is None or len(cand) == n:
                 return cand
         return None
+    if probe.p.type == "random_bytes":
+        try:
+            if form == "base64":
+                raw = base64.b64decode(value)
+            elif form == "hex":
+                raw = bytes.fromhex(value)
+            else:
+                return None
+        except (ValueError, binascii.Error):
+            return None
+        if len(raw) != int(probe.p.after.get("length") or 0):
+            return None
+        return base64.b64encode(raw).decode()
     try:
         if form == "b64_url":
             raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))

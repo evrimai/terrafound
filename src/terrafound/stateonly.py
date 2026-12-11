@@ -45,6 +45,9 @@ STATE_ONLY: dict[str, list[str]] = {
     "aws_security_group": ["revoke_rules_on_delete"],
     "aws_sns_topic_subscription": ["confirmation_timeout_in_minutes", "endpoint_auto_confirms"],
     "aws_iam_policy_attachment": [],
+    "kubernetes_secret": ["wait_for_service_account_token"],
+    "kubernetes_secret_v1": ["wait_for_service_account_token"],
+    "kubectl_manifest": ["field_manager", "force_conflicts", "validate_schema", "wait_for_rollout"],
 }
 STATE_ONLY = {k: v for k, v in STATE_ONLY.items() if v}
 COMMON = ["timeouts"]
