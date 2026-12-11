@@ -51,6 +51,8 @@ class Others:
                 return Lookup(self._datadog(type_, v))
             if type_.startswith("vercel_"):
                 return Lookup(self._vercel(type_, v))
+            if type_.startswith("temporalcloud_"):
+                return Lookup(self._temporalcloud(type_, v))
         except urllib.error.HTTPError as e:
             hint = ""
             if e.code == 403 and type_ in DD_SCOPES:
@@ -86,25 +88,28 @@ class Others:
         return []
 
     # Vercel
-    def _vc(self, path: str) -> object:
+    def _vc(self, path: str, team_id: str | None = None) -> object:
         token = self._provider_value("vercel", "api_token", ["VERCEL_API_TOKEN", "VERCEL_TOKEN"])
         if not token:
             return None
-        team = self._provider_value("vercel", "team", ["VERCEL_TEAM_ID", "VERCEL_TEAM"])
+        team = team_id or self._provider_value("vercel", "team", ["VERCEL_TEAM_ID", "VERCEL_TEAM"])
         sep = "&" if "?" in path else "?"
         url = "https://api.vercel.com" + path + (f"{sep}teamId={urllib.parse.quote(team)}" if team else "")
-        return _get(url, {"Authorization": f"Bearer {token}"})
+        ck = f"vc:{url}"
+        if ck not in self._cache:
+            self._cache[ck] = _get(url, {"Authorization": f"Bearer {token}"})
+        return self._cache[ck]
 
     def _vercel(self, type_: str, v: V) -> list[str]:
         team = v["team_id"]
         pre = f"{team}/" if team else ""
         if type_ == "vercel_project" and v["name"]:
-            p = self._vc(f"/v9/projects/{urllib.parse.quote(v['name'])}")
+            p = self._vc(f"/v9/projects/{urllib.parse.quote(v['name'])}", team_id=team)
             return [pre + p["id"]] if isinstance(p, dict) and p.get("id") else []
         if type_ == "vercel_project_domain" and v["project_id"] and v["domain"]:
             return [f"{pre}{v['project_id']}/{v['domain']}"]
         if type_ == "vercel_project_environment_variable" and v["project_id"] and v["key"]:
-            res = self._vc(f"/v9/projects/{v['project_id']}/env") or {}
+            res = self._vc(f"/v9/projects/{v['project_id']}/env", team_id=team) or {}
             targets = set(v["target"] or [])
             hits = [
                 e["id"] for e in res.get("envs", [])
@@ -112,4 +117,75 @@ class Others:
                 and (e.get("gitBranch") or None) == (v["git_branch"] or None)
             ]
             return [f"{pre}{v['project_id']}/{h}" for h in hits]
+        return []
+
+    # Temporal Cloud
+    def _tc_list(self, path: str, keys: tuple[str, ...], params: dict[str, str] | None = None) -> list[dict]:
+        token = self._provider_value("temporalcloud", "api_key", ["TEMPORAL_CLOUD_API_KEY"])
+        if not token:
+            return []
+        endpoint = self._provider_value("temporalcloud", "endpoint", ["TEMPORAL_CLOUD_ENDPOINT"]) or "https://saas-api.tmprl.cloud"
+        if not endpoint.startswith(("http://", "https://")):
+            endpoint = "https://" + endpoint.split(":", 1)[0]
+        headers = {"Authorization": f"Bearer {token}"}
+        api_ver = os.environ.get("TEMPORAL_CLOUD_API_VERSION")
+        if api_ver:
+            headers["temporal-cloud-api-version"] = api_ver
+        base_params = dict(params or {})
+        ck = f"tc:{endpoint}:{path}:{sorted(base_params.items())}"
+        if ck in self._cache:
+            return self._cache[ck]  # type: ignore[return-value]
+        items: list[dict] = []
+        page_token = ""
+        while True:
+            q = dict(base_params)
+            if page_token:
+                q["page_token"] = page_token
+            qs = ("?" + urllib.parse.urlencode(q)) if q else ""
+            res = _get(endpoint.rstrip("/") + path + qs, headers) or {}
+            if not isinstance(res, dict):
+                break
+            for k in keys:
+                if isinstance(res.get(k), list):
+                    items.extend(res[k])
+                    break
+            page_token = res.get("nextPageToken") or res.get("next_page_token") or ""
+            if not page_token:
+                break
+        self._cache[ck] = items
+        return items
+
+    def _temporalcloud(self, type_: str, v: V) -> list[str]:
+        if type_ == "temporalcloud_namespace" and v["name"]:
+            want = v["name"]
+            items = self._tc_list("/cloud/namespaces", ("namespaces",))
+            out = []
+            for ns in items:
+                spec = ns.get("spec") or {}
+                ns_id = ns.get("namespace") or ""
+                if spec.get("name") == want or (ns_id and ns_id.split(".", 1)[0] == want):
+                    if ns_id:
+                        out.append(ns_id)
+            return out
+        if type_ == "temporalcloud_service_account" and v["name"]:
+            want = v["name"]
+            items = self._tc_list("/cloud/service-accounts", ("serviceAccount", "service_account", "serviceAccounts"))
+            return [
+                sa["id"] for sa in items
+                if (sa.get("spec") or {}).get("name") == want and sa.get("id")
+            ]
+        if type_ == "temporalcloud_apikey" and v["display_name"] and v["owner_id"]:
+            want_name, want_owner = v["display_name"], v["owner_id"]
+            params = {"owner_id": str(want_owner)}
+            if v["owner_type"]:
+                params["owner_type"] = str(v["owner_type"])
+            items = self._tc_list("/cloud/api-keys", ("apiKeys", "api_keys"), params=params)
+            out = []
+            for ak in items:
+                spec = ak.get("spec") or {}
+                dname = spec.get("displayName") or spec.get("display_name")
+                oid = spec.get("ownerId") or spec.get("owner_id")
+                if dname == want_name and oid == want_owner and ak.get("id"):
+                    out.append(ak["id"])
+            return out
         return []

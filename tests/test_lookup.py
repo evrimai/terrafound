@@ -244,3 +244,51 @@ def test_wafv2_lookups():
     w = FakeWaf()
     assert LOOKUPS["aws_wafv2_web_acl"](w, V({"name": "evrim-production-waf", "scope": "REGIONAL"}), "us-east-1", None, None) == ["acl-1/evrim-production-waf/REGIONAL"]
     assert LOOKUPS["aws_wafv2_ip_set"](w, V({"name": "incident-blocked-ips", "scope": "REGIONAL"}), "us-east-1", None, None) == ["ip-1/incident-blocked-ips/REGIONAL"]
+
+
+def test_vercel_lookup_passes_resource_team_id_and_caches(monkeypatch):
+    seen = []
+
+    def fake_get(url, headers):
+        seen.append(url)
+        if "/v9/projects/squid-ui?" in url:
+            return {"id": "prj_123"}
+        if "/v9/projects/prj_123/env?" in url:
+            return {"envs": [
+                {"id": "env_1", "key": "SQUID_UI_API_URL", "target": ["production", "preview"]},
+                {"id": "env_2", "key": "SQUID_UI_SESSION_SECRET", "target": ["production", "preview"]},
+            ]}
+        return {}
+
+    monkeypatch.setattr("terrafound.other._get", fake_get)
+    monkeypatch.setenv("VERCEL_API_TOKEN", "tok")
+    monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
+    monkeypatch.delenv("VERCEL_TEAM", raising=False)
+    o = Others()
+    p = o.lookup("vercel_project", {"team_id": "team_abc", "name": "squid-ui"}, {})
+    assert p.candidates == ["team_abc/prj_123"]
+    e1 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "SQUID_UI_API_URL", "target": ["production", "preview"]}, {})
+    e2 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "SQUID_UI_SESSION_SECRET", "target": ["production", "preview"]}, {})
+    assert e1.candidates == ["team_abc/prj_123/env_1"]
+    assert e2.candidates == ["team_abc/prj_123/env_2"]
+    assert all("teamId=team_abc" in u for u in seen)
+    assert len(seen) == 2  # env list cached across both env var lookups
+
+
+def test_temporalcloud_lookups(monkeypatch):
+    def fake_get(url, headers):
+        assert headers["Authorization"] == "Bearer tc-tok"
+        if "/cloud/namespaces" in url:
+            return {"namespaces": [{"namespace": "fleet.acct1", "spec": {"name": "fleet"}}]}
+        if "/cloud/service-accounts" in url:
+            return {"serviceAccount": [{"id": "sa-1", "spec": {"name": "fleet_sa"}}]}
+        if "/cloud/api-keys" in url:
+            return {"apiKeys": [{"id": "ak-1", "spec": {"displayName": "fleet-api-2027", "ownerId": "sa-1"}}]}
+        return {}
+
+    monkeypatch.setattr("terrafound.other._get", fake_get)
+    monkeypatch.setenv("TEMPORAL_CLOUD_API_KEY", "tc-tok")
+    o = Others()
+    assert o.lookup("temporalcloud_namespace", {"name": "fleet"}, {}).candidates == ["fleet.acct1"]
+    assert o.lookup("temporalcloud_service_account", {"name": "fleet_sa"}, {}).candidates == ["sa-1"]
+    assert o.lookup("temporalcloud_apikey", {"display_name": "fleet-api-2027", "owner_id": "sa-1", "owner_type": "service-account"}, {}).candidates == ["ak-1"]
