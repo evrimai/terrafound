@@ -44,3 +44,18 @@ def test_push_allows_tfnd_inside_real_values(tmp_path, monkeypatch):
     monkeypatch.setattr("terrafound.aws.Aws", fake_aws)
     with pytest.raises(Stop):
         main(["push", str(p), "s3://b/k"])
+
+
+def test_lock_file_created_by_init_is_moved_out_of_the_root(tmp_path):
+    tf = Terraform(root=tmp_path, workdir=tmp_path / "out", binary="python3")
+    (tmp_path / ".terraform.lock.hcl").write_text("# from init\n")
+    tf.cleanup()
+    assert not (tmp_path / ".terraform.lock.hcl").exists()
+    assert (tmp_path / "out" / ".terraform.lock.hcl").read_text() == "# from init\n"
+
+
+def test_existing_lock_file_is_left_alone(tmp_path):
+    (tmp_path / ".terraform.lock.hcl").write_text("# user's\n")
+    tf = Terraform(root=tmp_path, workdir=tmp_path / "out", binary="python3")
+    tf.cleanup()
+    assert (tmp_path / ".terraform.lock.hcl").read_text() == "# user's\n"

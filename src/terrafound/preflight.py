@@ -48,8 +48,6 @@ FIXES = {
     "workspace_selector": "Pass `--workspace NAME` with the name of the workspace this rebuild is for.",
     "lookup_scope": "terrafound's AWS lookups use one session (`--profile`). Check IDs found for resources on this "
                     "provider, or rebuild with `--profile` for that account.",
-    "no_lockfile": "Commit `.terraform.lock.hcl` (or pin exact provider versions); without it `init` may pick newer "
-                   "providers whose plans differ.",
 }
 
 
@@ -83,9 +81,6 @@ def check(root: Path, workspace: str | None = None) -> list[Blocked]:
             rel = str(f.relative_to(root)) if f.is_relative_to(root) else str(f)
             text = strip_comments(f.read_text(errors="replace"))
             out += _check_file(rel, text, workspace)
-    if not (root / ".terraform.lock.hcl").exists():
-        out.append(Blocked("no_lockfile", ".terraform.lock.hcl", 0,
-                           "No `.terraform.lock.hcl` in the root module.", FIXES["no_lockfile"], False))
     return out
 
 

@@ -19,6 +19,7 @@ from . import log
 OVERRIDE_FILE = "terrafound_override.tf"
 IMPORTS_FILE = "terrafound_imports.tf"
 OUTPUTS_OVERRIDE_FILE = "terrafound_outputs_override.tf"
+LOCKFILE = ".terraform.lock.hcl"
 
 
 MARKER = "# Written by terrafound;"
@@ -76,6 +77,7 @@ class Terraform:
         if not shutil.which(self.binary):
             raise SystemExit(f"terrafound: `{self.binary}` not found on PATH")
         self._root_state_files = self._root_tfstate_names()
+        self.had_lockfile = (self.root / LOCKFILE).exists()
 
     @property
     def state_path(self) -> Path:
@@ -122,6 +124,11 @@ class Terraform:
         for p in (self.override_path, self.imports_path, self.root / OUTPUTS_OVERRIDE_FILE):
             if p.exists() and _ours(p):
                 p.unlink()
+        # `init` writes a lock file into the root module. Don't leave one behind where there was none;
+        # keep a copy in the output directory instead.
+        lock = self.root / LOCKFILE
+        if not self.had_lockfile and lock.exists():
+            lock.replace(self.workdir / LOCKFILE)
         new = self._root_tfstate_names() - self._root_state_files
         if new:
             log.warn(f"state files appeared in {self.root} during the run and contain secrets; delete them and "

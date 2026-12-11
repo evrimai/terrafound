@@ -40,12 +40,13 @@ def summarize(plan: dict) -> dict:
 def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], local: dict, imported: dict[str, str],
           sources: dict[str, str], tf_bin: str, variables: dict | None = None,
           decisions: list[Decision] | None = None, state_edits: dict[str, set[str]] | None = None,
-          blocked: list | None = None, state_path: Path | None = None) -> Path:
+          blocked: list | None = None, state_path: Path | None = None, notes: list[str] | None = None) -> Path:
     by_addr = resolutions
     decisions = decisions or []
     report = {
         "state": str(state_path or out_dir / "terraform.tfstate"),
         "blocked": [b.to_json() for b in blocked or []],
+        "notes": notes or [],
         "decisions": [d.to_json() for d in decisions],
         "imported": len(imported),
         "imported_by_source": dict(Counter(sources.get(a, "?").split(":")[0] for a in imported)),
@@ -156,6 +157,8 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
                   "cloud changes.", ""]
         lines += [f"- `{a}`: {', '.join(f'`{k}`' for k in sorted(v))}" for a, v in sorted(state_edits.items())]
         lines.append("")
+    if notes:
+        lines += ["## Notes", ""] + [f"- {n}" for n in notes] + [""]
     lines += [
         "## Next steps",
         "",

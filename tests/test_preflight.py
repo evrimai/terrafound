@@ -59,7 +59,6 @@ def test_finds_each_blocker_with_its_line(tmp_path):
     assert kinds(check(tmp_path)) == [
         ("hcp_call", "main.tf", 33, True),
         ("lookup_scope", "main.tf", 10, False),
-        ("no_lockfile", ".terraform.lock.hcl", 0, False),
         ("registry_module", "main.tf", 17, True),
         ("remote_state_hcp", "main.tf", 26, True),
         ("tfe_usage", "main.tf", 37, True),
