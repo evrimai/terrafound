@@ -159,10 +159,14 @@ MATCHED_ON = {
     "aws_route_table": "VPC ID and resource tags",
     "aws_nat_gateway": "subnet ID",
     "aws_eip_association": "allocation ID",
-    "aws_security_group": "group name and VPC ID",
+    "aws_security_group": "group name/prefix and VPC ID",
     "aws_default_security_group": "VPC ID (default security group)",
     "aws_network_acl": "VPC ID and resource tags",
+    "aws_iam_role": "role name_prefix",
+    "aws_iam_policy": "policy name_prefix",
     "aws_iam_access_key": "IAM user name",
+    "aws_eks_node_group": "cluster name and node_group_name_prefix",
+    "aws_launch_template": "name or name_prefix",
     "aws_vpc_endpoint": "VPC ID and service name",
     "aws_flow_log": "resource ID",
     "aws_acm_certificate": "domain name and SANs",
@@ -348,12 +352,63 @@ def l_route_table(a: Aws, v: V, region: str, p, idx) -> list[str]:
 
 def l_sg(a: Aws, v: V, region: str, p, idx) -> list[str]:
     name = v["name"]
-    if not name:
+    if name:
+        f = [_f("group-name", name)]
+        if v["vpc_id"]:
+            f.append(_f("vpc-id", v["vpc_id"]))
+        return [x["GroupId"] for x in a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f)]
+    prefix = v["name_prefix"]
+    if not prefix:
         return []
-    f = [_f("group-name", name)]
-    if v["vpc_id"]:
-        f.append(_f("vpc-id", v["vpc_id"]))
-    return [x["GroupId"] for x in a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f)]
+    f = [_f("vpc-id", v["vpc_id"])] if v["vpc_id"] else []
+    sgs = a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f) if f else a.paginate("ec2", region, "describe_security_groups", "SecurityGroups")
+    hits = [x for x in sgs if str(x.get("GroupName", "")).startswith(prefix)]
+    if len(hits) > 1 and v["description"]:
+        narrowed = [x for x in hits if x.get("Description") == v["description"]]
+        hits = narrowed or hits
+    return [x["GroupId"] for x in hits]
+
+
+def l_iam_role(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    prefix = v["name_prefix"]
+    if v["name"] or not prefix:
+        return []
+    path = v["path"]
+    roles = a.paginate("iam", region, "list_roles", "Roles")
+    return [
+        r["RoleName"] for r in roles
+        if str(r.get("RoleName", "")).startswith(prefix) and (not path or r.get("Path") == path)
+    ]
+
+
+def l_iam_policy(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    prefix = v["name_prefix"]
+    if v["name"] or not prefix:
+        return []
+    path = v["path"]
+    pols = a.paginate("iam", region, "list_policies", "Policies", Scope="Local")
+    return [
+        pol["Arn"] for pol in pols
+        if str(pol.get("PolicyName", "")).startswith(prefix) and (not path or pol.get("Path") == path) and pol.get("Arn")
+    ]
+
+
+def l_eks_node_group(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    cluster, prefix = v["cluster_name"], v["node_group_name_prefix"]
+    if v["node_group_name"] or not cluster or not prefix:
+        return []
+    ngs = a.paginate("eks", region, "list_nodegroups", "nodegroups", clusterName=cluster)
+    return [f"{cluster}:{ng}" for ng in ngs if str(ng).startswith(prefix)]
+
+
+def l_launch_template(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    name, prefix = v["name"], v["name_prefix"]
+    if not name and not prefix:
+        return []
+    lts = a.paginate("ec2", region, "describe_launch_templates", "LaunchTemplates")
+    if name:
+        return [lt["LaunchTemplateId"] for lt in lts if lt.get("LaunchTemplateName") == name]
+    return [lt["LaunchTemplateId"] for lt in lts if str(lt.get("LaunchTemplateName", "")).startswith(prefix)]
 
 
 def l_default_sg(a: Aws, v: V, region: str, p, idx) -> list[str]:
@@ -775,7 +830,11 @@ LOOKUPS: dict[str, Callable] = {
     "aws_security_group": l_sg,
     "aws_default_security_group": l_default_sg,
     "aws_network_acl": l_network_acl,
+    "aws_iam_role": l_iam_role,
+    "aws_iam_policy": l_iam_policy,
     "aws_iam_access_key": l_iam_access_key,
+    "aws_eks_node_group": l_eks_node_group,
+    "aws_launch_template": l_launch_template,
     "aws_vpc_security_group_ingress_rule": _sg_rule(False),
     "aws_vpc_security_group_egress_rule": _sg_rule(True),
     "aws_vpc_endpoint": l_vpce,

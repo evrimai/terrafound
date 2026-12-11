@@ -350,3 +350,28 @@ def test_lb_and_tg_name_prefix_default_sg_nacl_iam_key_and_eip_consumer():
     got1 = l_eip(a, V({}), "us-east-1", p1, idx)
     assert isinstance(got0, Lookup) and got0.candidates == ["eipalloc-111"] and not got0.weak
     assert isinstance(got1, Lookup) and got1.candidates == ["eipalloc-222"] and not got1.weak
+
+
+def test_name_prefix_lookups_for_eks_resources():
+    from terrafound.aws import l_eks_node_group, l_iam_policy, l_iam_role, l_launch_template, l_sg
+
+    class FakeEksAws:
+        def paginate(self, svc, region, op, key, **kw):
+            if (svc, op) == ("ec2", "describe_security_groups"):
+                return [{"GroupId": "sg-node", "GroupName": "evrim-eks-cluster-node-202510", "Description": "EKS node"}]
+            if (svc, op) == ("iam", "list_roles"):
+                return [{"RoleName": "evrim-eks-cluster-cluster-202510", "Path": "/"}]
+            if (svc, op) == ("iam", "list_policies"):
+                return [{"PolicyName": "evrim-eks-encryption-202510", "Path": "/", "Arn": "arn:aws:iam::1:policy/evrim-eks-encryption-202510"}]
+            if (svc, op) == ("eks", "list_nodegroups"):
+                return ["karpenter-202510", "fleet-202510"]
+            if (svc, op) == ("ec2", "describe_launch_templates"):
+                return [{"LaunchTemplateId": "lt-123", "LaunchTemplateName": "karpenter-202510"}]
+            return []
+
+    a = FakeEksAws()
+    assert l_sg(a, V({"name_prefix": "evrim-eks-cluster-node-", "vpc_id": "vpc-1"}), "us-east-1", None, None) == ["sg-node"]
+    assert l_iam_role(a, V({"name_prefix": "evrim-eks-cluster-cluster-"}), "us-east-1", None, None) == ["evrim-eks-cluster-cluster-202510"]
+    assert l_iam_policy(a, V({"name_prefix": "evrim-eks-encryption-"}), "us-east-1", None, None) == ["arn:aws:iam::1:policy/evrim-eks-encryption-202510"]
+    assert l_eks_node_group(a, V({"cluster_name": "evrim-eks-cluster", "node_group_name_prefix": "karpenter-"}), "us-east-1", None, None) == ["evrim-eks-cluster:karpenter-202510"]
+    assert l_launch_template(a, V({"name_prefix": "karpenter-"}), "us-east-1", None, None) == ["lt-123"]
