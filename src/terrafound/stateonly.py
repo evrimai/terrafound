@@ -47,7 +47,20 @@ STATE_ONLY: dict[str, list[str]] = {
     "aws_iam_policy_attachment": [],
     "kubernetes_secret": ["wait_for_service_account_token"],
     "kubernetes_secret_v1": ["wait_for_service_account_token"],
-    "kubectl_manifest": ["field_manager", "force_conflicts", "validate_schema", "wait_for_rollout"],
+    "kubernetes_deployment": ["wait_for_rollout"],
+    "kubernetes_deployment_v1": ["wait_for_rollout"],
+    "kubernetes_service": ["wait_for_load_balancer"],
+    "kubernetes_service_v1": ["wait_for_load_balancer"],
+    "kubectl_manifest": [
+        "apply_only",
+        "field_manager",
+        "force_conflicts",
+        "override_namespace",
+        "server_side_apply",
+        "validate_schema",
+        "wait",
+        "wait_for_rollout",
+    ],
 }
 STATE_ONLY = {k: v for k, v in STATE_ONLY.items() if v}
 COMMON = ["timeouts"]

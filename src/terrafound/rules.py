@@ -376,6 +376,8 @@ RULES: dict[str, Rule] = {
     "aws_route": route_id,
     "aws_route_table_association": rta_id,
     "aws_security_group_rule": sg_rule,
+    "aws_default_network_acl": attr("default_network_acl_id"),
+    "aws_default_route_table": attr("default_route_table_id"),
     "aws_main_route_table_association": None,  # type: ignore[dict-item]
     # Databases / caches
     "aws_db_subnet_group": attr("name"),

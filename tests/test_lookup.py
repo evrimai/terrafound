@@ -292,3 +292,61 @@ def test_temporalcloud_lookups(monkeypatch):
     assert o.lookup("temporalcloud_namespace", {"name": "fleet"}, {}).candidates == ["fleet.acct1"]
     assert o.lookup("temporalcloud_service_account", {"name": "fleet_sa"}, {}).candidates == ["sa-1"]
     assert o.lookup("temporalcloud_apikey", {"display_name": "fleet-api-2027", "owner_id": "sa-1", "owner_type": "service-account"}, {}).candidates == ["ak-1"]
+
+
+def test_lb_and_tg_name_prefix_default_sg_nacl_iam_key_and_eip_consumer():
+    from terrafound.aws import l_default_sg, l_eip, l_iam_access_key, l_lb, l_network_acl, l_tg
+
+    class FakeAwsClient:
+        def paginate(self, svc, region, op, key, **kw):
+            if (svc, op) == ("elbv2", "describe_load_balancers"):
+                return [
+                    {"LoadBalancerArn": "arn:lb/1", "LoadBalancerName": "ltllm-202601", "Type": "application", "Scheme": "internet-facing"},
+                    {"LoadBalancerArn": "arn:lb/2", "LoadBalancerName": "other-1", "Type": "application", "Scheme": "internet-facing"},
+                ]
+            if (svc, op) == ("elbv2", "describe_target_groups"):
+                return [
+                    {"TargetGroupArn": "arn:tg/1", "TargetGroupName": "ltllm-202601", "VpcId": "vpc-1", "Port": 4000, "Protocol": "HTTP", "TargetType": "ip"},
+                ]
+            if (svc, op) == ("ec2", "describe_security_groups"):
+                return [{"GroupId": "sg-default"}]
+            if (svc, op) == ("ec2", "describe_network_acls"):
+                return [
+                    {"NetworkAclId": "acl-default", "IsDefault": True},
+                    {"NetworkAclId": "acl-custom", "IsDefault": False},
+                ]
+            if (svc, op) == ("iam", "list_access_keys"):
+                return [
+                    {"AccessKeyId": "AKIAACTIVE", "Status": "Active"},
+                    {"AccessKeyId": "AKIAINACTIVE", "Status": "Inactive"},
+                ]
+            return []
+
+    a = FakeAwsClient()
+    assert l_lb(a, V({"name_prefix": "ltllm-", "load_balancer_type": "application", "internal": False}), "us-east-1", None, None) == ["arn:lb/1"]
+    assert l_tg(a, V({"name_prefix": "ltllm-", "vpc_id": "vpc-1", "port": 4000, "protocol": "HTTP", "target_type": "ip"}), "us-east-1", None, None) == ["arn:tg/1"]
+    assert l_default_sg(a, V({"vpc_id": "vpc-1"}), "us-east-1", None, None) == ["sg-default"]
+    assert l_network_acl(a, V({"vpc_id": "vpc-1", "tags": {"Name": "dbx"}}), "us-east-1", None, None) == ["acl-custom"]
+    assert l_iam_access_key(a, V({"user": "reader"}), "us-east-1", None, None) == ["AKIAACTIVE"]
+
+    # EIP reverse-lookup from already-imported aws_nat_gateway consumer
+    raw = {
+        "configuration": {"root_module": {"resources": [
+            {"address": "aws_eip.nat", "mode": "managed", "type": "aws_eip", "name": "nat", "expressions": {}},
+            {"address": "aws_nat_gateway.this", "mode": "managed", "type": "aws_nat_gateway", "name": "this",
+             "expressions": {"allocation_id": {"references": ["aws_eip.nat[0].id", "aws_eip.nat"]}}},
+        ]}},
+        "resource_changes": [
+            {"address": "aws_nat_gateway.this[0]", "mode": "managed", "type": "aws_nat_gateway",
+             "change": {"actions": ["update"], "before": {"allocation_id": "eipalloc-111"}, "after": {}}},
+            {"address": "aws_nat_gateway.this[1]", "mode": "managed", "type": "aws_nat_gateway",
+             "change": {"actions": ["update"], "before": {"allocation_id": "eipalloc-222"}, "after": {}}},
+        ],
+    }
+    idx = PlanIndex.load(raw)
+    p0 = pending("aws_eip.nat[0]", "aws_eip", {})
+    p1 = pending("aws_eip.nat[1]", "aws_eip", {})
+    got0 = l_eip(a, V({}), "us-east-1", p0, idx)
+    got1 = l_eip(a, V({}), "us-east-1", p1, idx)
+    assert isinstance(got0, Lookup) and got0.candidates == ["eipalloc-111"] and not got0.weak
+    assert isinstance(got1, Lookup) and got1.candidates == ["eipalloc-222"] and not got1.weak

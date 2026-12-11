@@ -31,6 +31,8 @@ CTX = Ctx(account_id="111122223333", partition="aws", region="us-east-1")
         ("aws_route53_record", {"zone_id": "Z1", "name": "a", "type": "A", "set_identifier": "w"}, "Z1_a_A_w"),
         ("aws_route", {"route_table_id": "rtb-1", "destination_cidr_block": "0.0.0.0/0"}, "rtb-1_0.0.0.0/0"),
         ("aws_route_table_association", {"route_table_id": "rtb-1", "subnet_id": "subnet-1"}, "subnet-1/rtb-1"),
+        ("aws_default_network_acl", {"default_network_acl_id": "acl-def"}, "acl-def"),
+        ("aws_default_route_table", {"default_route_table_id": "rtb-def"}, "rtb-def"),
         ("aws_security_group_rule",
          {"security_group_id": "sg-1", "type": "ingress", "protocol": "tcp", "from_port": 443, "to_port": 443,
           "cidr_blocks": ["10.0.0.0/8", "192.168.0.0/16"]},

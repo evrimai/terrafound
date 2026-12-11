@@ -160,15 +160,18 @@ MATCHED_ON = {
     "aws_nat_gateway": "subnet ID",
     "aws_eip_association": "allocation ID",
     "aws_security_group": "group name and VPC ID",
+    "aws_default_security_group": "VPC ID (default security group)",
+    "aws_network_acl": "VPC ID and resource tags",
+    "aws_iam_access_key": "IAM user name",
     "aws_vpc_endpoint": "VPC ID and service name",
     "aws_flow_log": "resource ID",
     "aws_acm_certificate": "domain name and SANs",
     "aws_sqs_queue": "queue name",
     "aws_route53_zone": "zone name and visibility",
-    "aws_lb": "name",
-    "aws_alb": "name",
-    "aws_lb_target_group": "name",
-    "aws_alb_target_group": "name",
+    "aws_lb": "name or name_prefix",
+    "aws_alb": "name or name_prefix",
+    "aws_lb_target_group": "name or name_prefix",
+    "aws_alb_target_group": "name or name_prefix",
     "aws_lb_listener": "load balancer ARN and port",
     "aws_lb_listener_rule": "listener ARN and priority",
     "aws_route53_health_check": "type and endpoint",
@@ -198,7 +201,7 @@ def _weak_reason(type_: str, v: V) -> str:
         return "tags only: " + _tags_txt(v)
     if type_ == "aws_vpc" and not _tag_filters(v):
         return f"CIDR block {v['cidr_block']} only (no tags)"
-    if type_ == "aws_route_table" and not v["tags"]:
+    if type_ in ("aws_route_table", "aws_network_acl") and not v["tags"]:
         return "VPC ID only (no resource tags; default tags are shared by every resource)"
     if type_ == "aws_security_group" and not v["vpc_id"]:
         return "group name only (VPC ID not known yet)"
@@ -300,7 +303,28 @@ def l_nat(a: Aws, v: V, region: str, p, idx) -> list[str]:
     return [x["NatGatewayId"] for x in a.paginate("ec2", region, "describe_nat_gateways", "NatGateways", Filter=f)]
 
 
-def l_eip(a: Aws, v: V, region: str, p, idx) -> list[str]:
+def l_eip(a: Aws, v: V, region: str, p: "Pending", idx: "PlanIndex") -> list[str] | Lookup:
+    # Prefer an exact allocation_id already known from an imported consumer (e.g. aws_nat_gateway).
+    if p is not None and idx is not None:
+        users = idx.consumers_of(p.addr.config_key)
+        same_idx: list[tuple[str, str]] = []
+        any_hit: list[tuple[str, str]] = []
+        for address, rc in idx.changes.items():
+            pa = A.try_parse(address)
+            before = (rc.get("change") or {}).get("before")
+            if not pa or pa.config_key not in users or not isinstance(before, dict):
+                continue
+            alloc = before.get("allocation_id")
+            if not isinstance(alloc, str) or not alloc:
+                continue
+            any_hit.append((address, alloc))
+            if pa.index == p.addr.index:
+                same_idx.append((address, alloc))
+        hits = same_idx or (any_hit if p.addr.index is None else [])
+        allocs = sorted({alloc for _, alloc in hits})
+        if len(allocs) == 1:
+            who = ", ".join(sorted({addr for addr, _ in hits}))
+            return Lookup(allocs, weak=False, evidence=f"allocation_id of imported {who}")
     f = _tag_filters(v)
     if not f:
         return []
@@ -330,6 +354,30 @@ def l_sg(a: Aws, v: V, region: str, p, idx) -> list[str]:
     if v["vpc_id"]:
         f.append(_f("vpc-id", v["vpc_id"]))
     return [x["GroupId"] for x in a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f)]
+
+
+def l_default_sg(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"]:
+        return []
+    f = [_f("vpc-id", v["vpc_id"]), _f("group-name", "default")]
+    return [x["GroupId"] for x in a.paginate("ec2", region, "describe_security_groups", "SecurityGroups", Filters=f)]
+
+
+def l_network_acl(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    if not v["vpc_id"]:
+        return []
+    f = [_f("vpc-id", v["vpc_id"]), *_tag_filters(v)]
+    acls = a.paginate("ec2", region, "describe_network_acls", "NetworkAcls", Filters=f)
+    return [n["NetworkAclId"] for n in acls if not n.get("IsDefault")]
+
+
+def l_iam_access_key(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    user = v["user"]
+    if not user:
+        return []
+    want_status = v["status"] or "Active"
+    keys = a.paginate("iam", region, "list_access_keys", "AccessKeyMetadata", UserName=user)
+    return [k["AccessKeyId"] for k in keys if k.get("Status") == want_status and k.get("AccessKeyId")]
 
 
 def _sg_rule(egress: bool):
@@ -562,24 +610,61 @@ def l_route53_zone(a: Aws, v: V, region: str, p, idx) -> list[str]:
 
 def l_lb(a: Aws, v: V, region: str, p, idx) -> list[str]:
     name = v["name"]
-    if not name:
+    if name:
+        try:
+            res = a.client("elbv2", region).describe_load_balancers(Names=[name])
+        except ClientError:
+            return []
+        return [x["LoadBalancerArn"] for x in res.get("LoadBalancers", [])]
+    prefix = v["name_prefix"]
+    if not prefix:
         return []
-    try:
-        res = a.client("elbv2", region).describe_load_balancers(Names=[name])
-    except ClientError:
-        return []
-    return [x["LoadBalancerArn"] for x in res.get("LoadBalancers", [])]
+    lbs = a.paginate("elbv2", region, "describe_load_balancers", "LoadBalancers")
+    lb_type = v["load_balancer_type"]
+    internal = v.values.get("internal")
+    want_scheme = None if internal is None or v.unknown.get("internal") is True else ("internal" if internal else "internet-facing")
+    out = []
+    for x in lbs:
+        if not str(x.get("LoadBalancerName", "")).startswith(prefix):
+            continue
+        if lb_type and x.get("Type") != lb_type:
+            continue
+        if want_scheme and x.get("Scheme") != want_scheme:
+            continue
+        out.append(x["LoadBalancerArn"])
+    return out
 
 
 def l_tg(a: Aws, v: V, region: str, p, idx) -> list[str]:
     name = v["name"]
-    if not name:
+    if name:
+        try:
+            res = a.client("elbv2", region).describe_target_groups(Names=[name])
+        except ClientError:
+            return []
+        return [x["TargetGroupArn"] for x in res.get("TargetGroups", [])]
+    prefix = v["name_prefix"]
+    if not prefix:
         return []
-    try:
-        res = a.client("elbv2", region).describe_target_groups(Names=[name])
-    except ClientError:
-        return []
-    return [x["TargetGroupArn"] for x in res.get("TargetGroups", [])]
+    tgs = a.paginate("elbv2", region, "describe_target_groups", "TargetGroups")
+    vpc_id = v["vpc_id"]
+    port = v.values.get("port") if v.unknown.get("port") is not True else None
+    proto = v["protocol"]
+    ttype = v["target_type"]
+    out = []
+    for x in tgs:
+        if not str(x.get("TargetGroupName", "")).startswith(prefix):
+            continue
+        if vpc_id and x.get("VpcId") != vpc_id:
+            continue
+        if port is not None and x.get("Port") != port:
+            continue
+        if proto and x.get("Protocol") != proto:
+            continue
+        if ttype and x.get("TargetType") != ttype:
+            continue
+        out.append(x["TargetGroupArn"])
+    return out
 
 
 def l_listener(a: Aws, v: V, region: str, p, idx) -> list[str]:
@@ -688,6 +773,9 @@ LOOKUPS: dict[str, Callable] = {
     "aws_eip_association": l_eip_assoc,
     "aws_route_table": l_route_table,
     "aws_security_group": l_sg,
+    "aws_default_security_group": l_default_sg,
+    "aws_network_acl": l_network_acl,
+    "aws_iam_access_key": l_iam_access_key,
     "aws_vpc_security_group_ingress_rule": _sg_rule(False),
     "aws_vpc_security_group_egress_rule": _sg_rule(True),
     "aws_vpc_endpoint": l_vpce,

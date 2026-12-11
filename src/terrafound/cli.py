@@ -101,7 +101,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             if rnd > 1:
                 log.warn(str(e))
                 break
-            blocked = _first_plan(tf, planfile, e, harvested, imported, sources)
+            blocked = _first_plan(tf, planfile, e, harvested, imported, sources, aws=aws)
             if blocked is None:
                 pass
             elif blocked:
@@ -275,10 +275,80 @@ def _notes(tf: Terraform) -> list[str]:
             f"is in `{tf.workdir / '.terraform.lock.hcl'}`."]
 
 
+def _eks_cluster_addresses(tf: Terraform) -> list[str]:
+    """Find `aws_eks_cluster` addresses across the root and installed modules from modules.json."""
+    mod_file = tf.workdir / "tf-data" / "modules" / "modules.json"
+    entries = [{"Key": "", "Dir": "."}]
+    try:
+        entries = json.loads(mod_file.read_text()).get("Modules") or entries
+    except (OSError, ValueError):
+        pass
+    out: list[str] = []
+    for m in entries:
+        key, rel = m.get("Key", ""), m.get("Dir", "")
+        d = (tf.root / rel).resolve()
+        if not d.is_dir():
+            continue
+        prefix = "".join(f"module.{part}." for part in key.split(".") if part)
+        for f in sorted(d.glob("*.tf")):
+            txt = f.read_text(errors="replace")
+            for hit in re.finditer(r'(?m)^[ \t]*resource[ \t]+"aws_eks_cluster"[ \t]+"([^"]+)"[ \t]*\{', txt):
+                name = hit.group(1)
+                # Peek ahead for a `count =` line inside this resource block.
+                snippet = txt[hit.end():hit.end() + 400]
+                has_count = bool(re.search(r'(?m)^[ \t]*count[ \t]*=', snippet.split("\nresource ", 1)[0]))
+                out.append(f"{prefix}aws_eks_cluster.{name}" + ("[0]" if has_count else ""))
+    return sorted(set(out))
+
+
+def _bootstrap_eks_for_provider_error(
+    tf: Terraform,
+    err: TerraformError,
+    aws,
+    harvested: dict[str, Harvested],
+    imported: dict[str, str],
+    sources: dict[str, str],
+) -> bool:
+    """When a Kubernetes/kubectl provider fails Round 1 plan because `aws_eks_cluster` is not in
+    state yet (unknown endpoint), import the EKS cluster first via targeted plan so its endpoint
+    becomes known."""
+    msg = str(err).lower()
+    if "invalid provider configuration" not in msg and "kubernetes_master" not in msg:
+        return False
+    addrs = [a for a in _eks_cluster_addresses(tf) if a not in tf.state_addresses()]
+    if not addrs:
+        return False
+    seeds: dict[str, str] = {}
+    for a in addrs:
+        if a in harvested:
+            seeds[a] = harvested[a].id
+    if not seeds and aws is not None and len(addrs) == 1:
+        try:
+            clusters = aws.paginate("eks", aws.default_region, "list_clusters", "clusters")
+        except Exception:  # noqa: BLE001
+            clusters = []
+        if len(clusters) == 1:
+            seeds[addrs[0]] = clusters[0]
+    if not seeds:
+        return False
+    log.info(f"provider configuration needs EKS cluster in state first; importing {', '.join(sorted(seeds))}")
+    res = commit(tf, seeds)
+    for a, rid in res.imported.items():
+        imported[a] = rid
+        sources[a] = harvested[a].source if a in harvested else "lookup:aws"
+    return bool(res.imported)
+
+
 def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: dict[str, Harvested],
-                imported: dict[str, str], sources: dict[str, str]) -> list | None:
+                imported: dict[str, str], sources: dict[str, str], aws=None) -> list | None:
     """Handle a failed first plan. Returns None once the plan succeeds, plan_blocked decisions if
     for_each/count keys depend on unknown values, or [] for any other error."""
+    if _bootstrap_eks_for_provider_error(tf, err, aws, harvested, imported, sources):
+        try:
+            tf.plan(planfile)
+            return None
+        except TerraformError as e2:
+            err = e2
     blocked = plan_blocked(err.diagnostics)
     if not blocked:
         log.warn(str(err))
@@ -299,7 +369,7 @@ def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: d
         tf.plan(planfile)
         return None
     except TerraformError as e:
-        return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources)
+        return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources, aws=aws)
 
 
 EXIT_NOTHING_IMPORTED = 5
