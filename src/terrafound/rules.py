@@ -408,7 +408,7 @@ RULES: dict[str, Rule] = {
     "aws_ec2_tag": fmt("{resource_id},{key}"),
     "aws_network_acl_rule": network_acl_rule_id,
     "aws_lb_listener_certificate": fmt("{listener_arn}_{certificate_arn}"),
-    "aws_wafv2_web_acl_association": fmt("{resource_arn},{web_acl_arn}"),
+    "aws_wafv2_web_acl_association": fmt("{web_acl_arn},{resource_arn}"),
     "aws_wafv2_web_acl_logging_configuration": attr("resource_arn"),
     "aws_codeartifact_domain": fmt("arn:{partition}:codeartifact:{region}:{account_id}:domain/{domain}"),
     "aws_codeartifact_repository": fmt("arn:{partition}:codeartifact:{region}:{account_id}:repository/{domain}/{repository}"),

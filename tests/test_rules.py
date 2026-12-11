@@ -53,7 +53,7 @@ CTX = Ctx(account_id="111122223333", partition="aws", region="us-east-1")
         ("aws_network_acl_rule", {"network_acl_id": "acl-1", "rule_number": 100, "protocol": "tcp", "egress": False}, "acl-1:100:tcp:false"),
         ("aws_network_acl_rule", {"network_acl_id": "acl-1", "rule_number": 200, "protocol": "-1", "egress": True}, "acl-1:200:-1:true"),
         ("aws_lb_listener_certificate", {"listener_arn": "arn:l", "certificate_arn": "arn:c"}, "arn:l_arn:c"),
-        ("aws_wafv2_web_acl_association", {"resource_arn": "arn:alb", "web_acl_arn": "arn:waf"}, "arn:alb,arn:waf"),
+        ("aws_wafv2_web_acl_association", {"resource_arn": "arn:alb", "web_acl_arn": "arn:waf"}, "arn:waf,arn:alb"),
         ("aws_wafv2_web_acl_logging_configuration", {"resource_arn": "arn:waf"}, "arn:waf"),
         ("aws_codeartifact_domain", {"domain": "evrim"}, "arn:aws:codeartifact:us-east-1:111122223333:domain/evrim"),
         ("aws_codeartifact_repository", {"domain": "evrim", "repository": "private-py"}, "arn:aws:codeartifact:us-east-1:111122223333:repository/evrim/private-py"),

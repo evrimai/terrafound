@@ -101,7 +101,12 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             if rnd > 1:
                 log.warn(str(e))
                 break
-            blocked = _first_plan(tf, planfile, e, harvested, imported, sources, aws=aws)
+            blocked = _first_plan(
+                tf, planfile, e, harvested, imported, sources,
+                aws=aws, account=account, local_refs=local_refs,
+                resolutions=resolutions, rejected=rejected, failures=failures,
+                no_other_lookups=ns.no_other_lookups, default_region=ns.region,
+            )
             if blocked is None:
                 pass
             elif blocked:
@@ -275,8 +280,8 @@ def _notes(tf: Terraform) -> list[str]:
             f"is in `{tf.workdir / '.terraform.lock.hcl'}`."]
 
 
-def _eks_cluster_addresses(tf: Terraform) -> list[str]:
-    """Find `aws_eks_cluster` addresses across the root and installed modules from modules.json."""
+def _eks_module_targets(tf: Terraform) -> list[str]:
+    """Find module target addresses (or resource addresses if in root) that declare `aws_eks_cluster`."""
     mod_file = tf.workdir / "tf-data" / "modules" / "modules.json"
     entries = [{"Key": "", "Dir": "."}]
     try:
@@ -289,15 +294,17 @@ def _eks_cluster_addresses(tf: Terraform) -> list[str]:
         d = (tf.root / rel).resolve()
         if not d.is_dir():
             continue
-        prefix = "".join(f"module.{part}." for part in key.split(".") if part)
+        prefix = ".".join(f"module.{part}" for part in key.split(".") if part)
         for f in sorted(d.glob("*.tf")):
             txt = f.read_text(errors="replace")
             for hit in re.finditer(r'(?m)^[ \t]*resource[ \t]+"aws_eks_cluster"[ \t]+"([^"]+)"[ \t]*\{', txt):
-                name = hit.group(1)
-                # Peek ahead for a `count =` line inside this resource block.
-                snippet = txt[hit.end():hit.end() + 400]
-                has_count = bool(re.search(r'(?m)^[ \t]*count[ \t]*=', snippet.split("\nresource ", 1)[0]))
-                out.append(f"{prefix}aws_eks_cluster.{name}" + ("[0]" if has_count else ""))
+                if prefix:
+                    out.append(prefix)
+                else:
+                    name = hit.group(1)
+                    snippet = txt[hit.end():hit.end() + 400]
+                    has_count = bool(re.search(r'(?m)^[ \t]*count[ \t]*=', snippet.split("\nresource ", 1)[0]))
+                    out.append(f"aws_eks_cluster.{name}" + ("[0]" if has_count else ""))
     return sorted(set(out))
 
 
@@ -305,45 +312,99 @@ def _bootstrap_eks_for_provider_error(
     tf: Terraform,
     err: TerraformError,
     aws,
+    account,
     harvested: dict[str, Harvested],
     imported: dict[str, str],
     sources: dict[str, str],
+    local_refs: dict,
+    resolutions: dict[str, Resolution],
+    rejected: dict[str, set[str]],
+    failures: dict[str, str],
+    no_other_lookups: bool,
+    default_region: str | None,
 ) -> bool:
-    """When a Kubernetes/kubectl provider fails Round 1 plan because `aws_eks_cluster` is not in
-    state yet (unknown endpoint), import the EKS cluster first via targeted plan so its endpoint
-    becomes known."""
+    """When a Kubernetes/kubectl provider fails Round 1 plan because `aws_eks_cluster` (and its
+    sibling IAM role / security group) are not in state yet, run targeted plan+import rounds on
+    the EKS module prefix first so its endpoint becomes known and stable."""
     msg = str(err).lower()
     if "invalid provider configuration" not in msg and "kubernetes_master" not in msg:
         return False
-    addrs = [a for a in _eks_cluster_addresses(tf) if a not in tf.state_addresses()]
-    if not addrs:
+    targets = _eks_module_targets(tf)
+    if not targets:
         return False
-    seeds: dict[str, str] = {}
-    for a in addrs:
-        if a in harvested:
-            seeds[a] = harvested[a].id
-    if not seeds and aws is not None and len(addrs) == 1:
+    log.info(f"provider configuration needs EKS module in state first; bootstrapping {', '.join(targets)}")
+    any_imported = False
+    from .stateonly import patch
+
+    for rnd in range(1, 5):
+        pf = tf.workdir / f"bootstrap-eks-{rnd}.tfplan"
         try:
-            clusters = aws.paginate("eks", aws.default_region, "list_clusters", "clusters")
-        except Exception:  # noqa: BLE001
-            clusters = []
-        if len(clusters) == 1:
-            seeds[addrs[0]] = clusters[0]
-    if not seeds:
-        return False
-    log.info(f"provider configuration needs EKS cluster in state first; importing {', '.join(sorted(seeds))}")
-    res = commit(tf, seeds)
-    for a, rid in res.imported.items():
-        imported[a] = rid
-        sources[a] = harvested[a].source if a in harvested else "lookup:aws"
-    return bool(res.imported)
+            tf.plan(pf, targets=targets)
+        except TerraformError as e2:
+            log.warn(f"EKS bootstrap targeted plan failed: {e2}")
+            break
+        idx = PlanIndex.load(tf.show(pf), default_region=aws.default_region if aws else default_region, locals_=local_refs)
+        in_state = tf.state_addresses()
+        pending = idx.pending(in_state)
+        cfg_imports = {a: i for a, i in idx.config_imports().items()
+                       if a not in in_state and i not in rejected.get(a, set())}
+        if not pending and not cfg_imports:
+            break
+        res = resolve(pending, idx, harvested, account, aws=aws, others=None, rejected=rejected)
+        reject_duplicates(res, imported, {a: r.scope for a, r in resolutions.items()})
+        for r in res:
+            resolutions[r.address] = r
+        todo = {r.address: r.id for r in res if r.status == RESOLVED and r.id}
+        for r in res:
+            if r.status == RESOLVED:
+                sources[r.address] = r.source
+        for a, i in cfg_imports.items():
+            todo[a] = i
+            sources[a] = "config-import-block"
+        if not todo:
+            break
+        result = commit(tf, todo, in_config=set(cfg_imports))
+        imported.update(result.imported)
+        patch(tf, {p.address: p for p in pending}, set(result.imported))
+        for a, why in result.failed.items():
+            rejected.setdefault(a, set()).add(todo[a])
+            failures[a] = f"{shown_id(A.parse(a).type, todo[a])!r}: {why}"
+            if a in resolutions:
+                resolutions[a].status, resolutions[a].note = FAILED, failures[a]
+        log.info(f"EKS bootstrap round {rnd}: imported {len(result.imported)}, failed {len(result.failed)}")
+        if result.imported:
+            any_imported = True
+        else:
+            break
+    return any_imported
 
 
-def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: dict[str, Harvested],
-                imported: dict[str, str], sources: dict[str, str], aws=None) -> list | None:
+def _first_plan(
+    tf: Terraform,
+    planfile: Path,
+    err: TerraformError,
+    harvested: dict[str, Harvested],
+    imported: dict[str, str],
+    sources: dict[str, str],
+    aws=None,
+    account=None,
+    local_refs: dict | None = None,
+    resolutions: dict[str, Resolution] | None = None,
+    rejected: dict[str, set[str]] | None = None,
+    failures: dict[str, str] | None = None,
+    no_other_lookups: bool = False,
+    default_region: str | None = None,
+) -> list | None:
     """Handle a failed first plan. Returns None once the plan succeeds, plan_blocked decisions if
     for_each/count keys depend on unknown values, or [] for any other error."""
-    if _bootstrap_eks_for_provider_error(tf, err, aws, harvested, imported, sources):
+    if _bootstrap_eks_for_provider_error(
+        tf, err, aws, account, harvested, imported, sources,
+        local_refs if local_refs is not None else {},
+        resolutions if resolutions is not None else {},
+        rejected if rejected is not None else {},
+        failures if failures is not None else {},
+        no_other_lookups, default_region,
+    ):
         try:
             tf.plan(planfile)
             return None
@@ -369,7 +430,12 @@ def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: d
         tf.plan(planfile)
         return None
     except TerraformError as e:
-        return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources, aws=aws)
+        return plan_blocked(e.diagnostics) or _first_plan(
+            tf, planfile, e, {}, imported, sources,
+            aws=aws, account=account, local_refs=local_refs,
+            resolutions=resolutions, rejected=rejected, failures=failures,
+            no_other_lookups=no_other_lookups, default_region=default_region,
+        )
 
 
 EXIT_NOTHING_IMPORTED = 5
