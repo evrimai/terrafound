@@ -224,6 +224,37 @@ def _tag_filters(v: V) -> list[dict]:
     return [_f(f"tag:{k}", val) for k, val in tags.items() if isinstance(val, str)]
 
 
+def _item_tags(item: dict) -> dict[str, str]:
+    return {t["Key"]: t["Value"] for t in item.get("Tags") or [] if "Key" in t and "Value" in t}
+
+
+def _narrow_by_tags(items: list[dict], v: V) -> list[dict]:
+    if len(items) <= 1:
+        return items
+    tags = v["tags_all"] or v["tags"] or {}
+    want = {k: val for k, val in tags.items() if isinstance(val, str)}
+    if not want:
+        return items
+    exact = [x for x in items if all(_item_tags(x).get(k) == val for k, val in want.items())]
+    if exact:
+        return exact
+    if "Name" in want:
+        by_name = [x for x in items if _item_tags(x).get("Name") == want["Name"]]
+        if by_name:
+            return by_name
+    return items
+
+
+def _known_str_set(v: V, key: str) -> set[str] | None:
+    unk = v.unknown.get(key)
+    if unk is True or (isinstance(unk, list) and any(unk)):
+        return None
+    vals = v[key]
+    if not isinstance(vals, list) or not vals or not all(isinstance(x, str) and x for x in vals):
+        return None
+    return set(vals)
+
+
 def l_secret(a: Aws, v: V, region: str, p, idx) -> list[str]:
     name = v["name"]
     if not name:
@@ -305,7 +336,17 @@ def l_nat(a: Aws, v: V, region: str, p, idx) -> list[str]:
     if not v["subnet_id"]:
         return []
     f = [_f("subnet-id", v["subnet_id"]), _f("state", "available", "pending")]
-    return [x["NatGatewayId"] for x in a.paginate("ec2", region, "describe_nat_gateways", "NatGateways", Filter=f)]
+    nats = a.paginate("ec2", region, "describe_nat_gateways", "NatGateways", Filter=f)
+    if len(nats) > 1 and v["allocation_id"]:
+        alloc = v["allocation_id"]
+        by_alloc = [x for x in nats if any(addr.get("AllocationId") == alloc for addr in x.get("NatGatewayAddresses") or [])]
+        nats = by_alloc or nats
+    if len(nats) > 1 and v["connectivity_type"]:
+        ct = v["connectivity_type"]
+        by_ct = [x for x in nats if x.get("ConnectivityType") == ct]
+        nats = by_ct or nats
+    nats = _narrow_by_tags(nats, v)
+    return [x["NatGatewayId"] for x in nats]
 
 
 def l_eip(a: Aws, v: V, region: str, p: "Pending", idx: "PlanIndex") -> list[str] | Lookup:
@@ -478,7 +519,23 @@ def l_vpce(a: Aws, v: V, region: str, p, idx) -> list[str]:
     if not v["vpc_id"] or not v["service_name"]:
         return []
     f = [_f("vpc-id", v["vpc_id"]), _f("service-name", v["service_name"]), _f("vpc-endpoint-state", "available", "pending", "pendingAcceptance")]
-    return [x["VpcEndpointId"] for x in a.paginate("ec2", region, "describe_vpc_endpoints", "VpcEndpoints", Filters=f)]
+    eps = a.paginate("ec2", region, "describe_vpc_endpoints", "VpcEndpoints", Filters=f)
+    if len(eps) > 1 and v["vpc_endpoint_type"]:
+        want_type = str(v["vpc_endpoint_type"]).lower()
+        by_type = [x for x in eps if str(x.get("VpcEndpointType") or "").lower() == want_type]
+        eps = by_type or eps
+    if len(eps) > 1:
+        want_rts = _known_str_set(v, "route_table_ids")
+        if want_rts:
+            by_rts = [x for x in eps if set(x.get("RouteTableIds") or []) == want_rts]
+            eps = by_rts or eps
+    if len(eps) > 1:
+        want_subs = _known_str_set(v, "subnet_ids")
+        if want_subs:
+            by_subs = [x for x in eps if set(x.get("SubnetIds") or []) == want_subs]
+            eps = by_subs or eps
+    eps = _narrow_by_tags(eps, v)
+    return [x["VpcEndpointId"] for x in eps]
 
 
 def l_flow_log(a: Aws, v: V, region: str, p, idx) -> list[str]:

@@ -389,3 +389,62 @@ def test_event_rule_name_prefix_lookup():
     e = FakeEvents()
     assert l_event_rule(e, V({"name_prefix": "KarpenterSpot-"}), "us-east-1", None, None) == ["KarpenterSpot-202510"]
     assert l_event_rule(e, V({"name_prefix": "KarpenterSpot-", "event_bus_name": "custom"}), "us-east-1", None, None) == ["custom/KarpenterSpot-202510"]
+
+
+def test_disambiguate_multiple_nat_gateways_and_vpc_endpoints():
+    from terrafound.aws import l_nat, l_vpce
+
+    class FakeEc2:
+        def paginate(self, svc, region, op, key, **kw):
+            if op == "describe_nat_gateways":
+                return [
+                    {
+                        "NatGatewayId": "nat-main",
+                        "ConnectivityType": "public",
+                        "NatGatewayAddresses": [{"AllocationId": "eipalloc-main"}],
+                        "Tags": [{"Key": "Name", "Value": "evrim-vpc-dev-us-east-1a"}],
+                    },
+                    {
+                        "NatGatewayId": "nat-browser",
+                        "ConnectivityType": "public",
+                        "NatGatewayAddresses": [{"AllocationId": "eipalloc-browser"}],
+                        "Tags": [{"Key": "Name", "Value": "evrim-vpc-dev-fleet-browser-egress-nat"}],
+                    },
+                ]
+            if op == "describe_vpc_endpoints":
+                return [
+                    {
+                        "VpcEndpointId": "vpce-main-s3",
+                        "VpcEndpointType": "Gateway",
+                        "RouteTableIds": ["rtb-1", "rtb-2"],
+                        "Tags": [{"Key": "Name", "Value": "evrim-s3-gateway-endpoint"}],
+                    },
+                    {
+                        "VpcEndpointId": "vpce-browser-s3",
+                        "VpcEndpointType": "Gateway",
+                        "RouteTableIds": ["rtb-browser"],
+                        "Tags": [{"Key": "Name", "Value": "evrim-fleet-browser-s3-gateway-endpoint"}],
+                    },
+                ]
+            return []
+
+    a = FakeEc2()
+    # NAT gateway disambiguates by allocation_id or tags (even when allocation_id is unknown)
+    assert l_nat(a, V({"subnet_id": "subnet-1a", "allocation_id": "eipalloc-browser"}), "us-east-1", None, None) == ["nat-browser"]
+    assert l_nat(a, V({"subnet_id": "subnet-1a", "tags": {"Name": "evrim-vpc-dev-us-east-1a"}}), "us-east-1", None, None) == ["nat-main"]
+    # Without distinguishing attrs, both are returned so resolve marks it ambiguous instead of guessing
+    assert l_nat(a, V({"subnet_id": "subnet-1a"}), "us-east-1", None, None) == ["nat-main", "nat-browser"]
+
+    # VPC endpoint disambiguates by route_table_ids or tags (even when route_table_ids are still unknown)
+    assert l_vpce(a, V({"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3", "route_table_ids": ["rtb-2", "rtb-1"]}), "us-east-1", None, None) == ["vpce-main-s3"]
+    assert l_vpce(
+        a,
+        V(
+            {"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3", "route_table_ids": [None], "tags": {"Name": "evrim-fleet-browser-s3-gateway-endpoint"}},
+            {"route_table_ids": [True]},
+        ),
+        "us-east-1",
+        None,
+        None,
+    ) == ["vpce-browser-s3"]
+    assert l_vpce(a, V({"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3"}), "us-east-1", None, None) == ["vpce-main-s3", "vpce-browser-s3"]
