@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__, log
 from . import addr as A
+from . import preflight
 from .commit import commit
 from .decisions import EXIT_DECISIONS, collect, plan_blocked
 from .hcl_locals import locals_index
@@ -41,7 +42,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         if f.is_file():
             f.chmod(0o600)
     tf = Terraform(root=root, workdir=out, binary=ns.tf, var_args=_var_args(ns), parallelism=ns.parallelism,
-                   import_only=ns.import_only)
+                   import_only=ns.import_only, workspace=ns.workspace)
 
     atexit.register(tf.cleanup)
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -71,6 +72,11 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     if harvested:
         log.info(f"harvested {len(harvested)} address/ID pairs from {len(ns.source or []) + len(ns.ids or [])} files")
 
+    findings = preflight.check(root, ns.workspace)
+    if any(f.fatal for f in findings):
+        md = write(out, summarize({}), {}, {}, {}, {}, ns.tf, blocked=findings, state_path=tf.state_path)
+        log.warn(f"{sum(f.fatal for f in findings)} problem(s) in the configuration stop the run before init; see {md}")
+        return preflight.EXIT_BLOCKED
     tf.init()
     local_refs = locals_index(tf.root, tf.workdir / "tf-data")
     drop_leftover_sentinels(tf)
@@ -99,7 +105,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             if blocked is None:
                 pass
             elif blocked:
-                write(out, summarize({}), resolutions, {}, imported, sources, ns.tf, {}, blocked)
+                write(out, summarize({}), resolutions, {}, imported, sources, ns.tf, {}, blocked,
+                      blocked=findings, state_path=tf.state_path)
                 log.warn(f"the configuration doesn't plan against empty state; see {out / 'report.md'}")
                 return EXIT_DECISIONS
             else:
@@ -191,7 +198,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         return 1
     summary = summarize(final)
     decisions = collect(final, local, var_report, var_sentinels, resolutions, local_refs)
-    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions, tf.state_edits)
+    md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions, tf.state_edits,
+               blocked=findings, state_path=tf.state_path)
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
     log.info(f"done: {len(imported)} imported; final plan {fp['create']} create, {fp['update']} update, "
@@ -200,6 +208,9 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     if attempted and not imported:
         log.warn(f"all {attempted} imports failed; see the import_failed entries in {md}")
         return EXIT_NOTHING_IMPORTED
+    if findings:
+        log.warn(f"{len(findings)} blocked item(s) in the report need attention")
+        return preflight.EXIT_BLOCKED
     if n_open:
         return EXIT_DECISIONS
     return 0 if not (fp["replace"] or fp["delete"]) else 3
@@ -382,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--skip-local-values", action="store_true", help="don't probe for random_* values")
     r.add_argument("--rounds", type=int, default=6)
     r.add_argument("--parallelism", type=int, default=20)
+    r.add_argument("--workspace", metavar="NAME",
+                   help="workspace name, for configurations that use terraform.workspace")
     r.add_argument("--import-only", action="store_true",
                    help="write state only with `terraform import`, never from plan files (slower)")
     r.add_argument("--dry-run", action="store_true", help="resolve one round and write imports.tf, without importing")

@@ -39,11 +39,13 @@ def summarize(plan: dict) -> dict:
 
 def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], local: dict, imported: dict[str, str],
           sources: dict[str, str], tf_bin: str, variables: dict | None = None,
-          decisions: list[Decision] | None = None, state_edits: dict[str, set[str]] | None = None) -> Path:
+          decisions: list[Decision] | None = None, state_edits: dict[str, set[str]] | None = None,
+          blocked: list | None = None, state_path: Path | None = None) -> Path:
     by_addr = resolutions
     decisions = decisions or []
     report = {
-        "state": str(out_dir / "terraform.tfstate"),
+        "state": str(state_path or out_dir / "terraform.tfstate"),
+        "blocked": [b.to_json() for b in blocked or []],
         "decisions": [d.to_json() for d in decisions],
         "imported": len(imported),
         "imported_by_source": dict(Counter(sources.get(a, "?").split(":")[0] for a in imported)),
@@ -69,6 +71,16 @@ def write(out_dir: Path, summary: dict, resolutions: dict[str, Resolution], loca
         f"- **Final plan:** {fp['create']} to create, {fp['update']} to update, {fp['replace']} to replace, {fp['delete']} to destroy",
         "",
     ]
+    if blocked:
+        lines += ["## Blocked", "",
+                  "Fix these first, usually with a temporary `*_override.tf` in the root module that you remove "
+                  "afterwards." + (" terrafound stopped before `init` because of the items marked **stops the run**."
+                                   if any(b.fatal for b in blocked) else ""), ""]
+        for b in blocked:
+            where = f"{b.file}:{b.line}" if b.line else b.file
+            lines.append(f"- `{where}` ({b.kind.replace('_', ' ')}{', **stops the run**' if b.fatal else ''}): "
+                         f"{b.message} Fix: {b.fix}")
+        lines.append("")
     open_ = [d for d in decisions if d.open]
     if any(d.kind == "unrecovered_value" and d.address.startswith("var.") for d in open_):
         lines += ["> **The final plan uses placeholder values for missing variables and can't be applied.** "
