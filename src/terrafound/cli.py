@@ -187,12 +187,15 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
                     sources[a] = "consumer-probe"
                 elif a in resolutions:
                     resolutions[a].note = f"not recovered: {note}"
+    local = _remember_local_values(tf, out, local, imported, sources)
 
     var_report: dict = {}
     if var_sentinels:
         var_report = _recover_vars(tf, out, var_sentinels)
 
     final = _plan(tf, out / "final.tfplan")
+    if final is not None and _patch_from_plan(tf, final):
+        final = _plan(tf, out / "final.tfplan")
     if final is None:
         log.warn("final plan failed; state is still written")
         return 1
@@ -214,6 +217,53 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     if n_open:
         return EXIT_DECISIONS
     return 0 if not (fp["replace"] or fp["delete"]) else 3
+
+
+LOCAL_RECORD = "local_values.json"
+
+
+def _remember_local_values(tf: Terraform, out: Path, local: dict, imported: dict[str, str],
+                           sources: dict[str, str]) -> dict:
+    """random_* values known to be current: recovered from consumers in this or an earlier run, or
+    passed with --ids/--from. The record (addresses and how, never values) lets a resumed run
+    still treat them as known."""
+    path = out / LOCAL_RECORD
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        record = {}
+    for a, (rid, note) in local.items():
+        if rid:
+            record[a] = note
+    for a in imported:
+        pa = A.try_parse(a)
+        if pa and pa.type in RECOVERABLE_LOCAL and a not in local and not sources.get(a, "").startswith("consumer"):
+            record.setdefault(a, f"from {sources.get(a) or 'an earlier run'}")
+    in_state = tf.state_addresses()
+    record = {a: n for a, n in record.items() if a in in_state}
+    path.write_text(json.dumps(record, indent=2, sort_keys=True))
+    merged = dict(local)
+    for a, note in record.items():
+        if not (merged.get(a) or (None,))[0]:
+            merged[a] = ("(known)", note if a in local or a in imported else f"{note} (earlier run)")
+    return merged
+
+
+def _patch_from_plan(tf: Terraform, plan: dict) -> int:
+    """Apply the state-only and tags patches to every in-place update in `plan`, whatever imported the
+    resource (an earlier run, --ids, the import fallback). Returns how many arguments changed."""
+    from .plan import Pending
+    from .stateonly import patch
+
+    pendings = {}
+    for rc in plan.get("resource_changes", []):
+        ch = rc.get("change") or {}
+        pa = A.try_parse(rc.get("address", ""))
+        if rc.get("mode") != "managed" or ch.get("actions") != ["update"] or pa is None:
+            continue
+        pendings[rc["address"]] = Pending(rc["address"], pa, rc["type"], rc.get("provider_name", ""),
+                                          ch.get("after") or {}, ch.get("after_unknown") or {}, None, None)
+    return patch(tf, pendings, set(pendings)) if pendings else 0
 
 
 def _notes(tf: Terraform) -> list[str]:
