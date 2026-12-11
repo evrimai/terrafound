@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import re
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
@@ -142,6 +144,71 @@ def _at(x: object, path: tuple) -> object:
     return x
 
 
+def _scan_string(live: str, leaf: str, needles: dict, where: str, out: dict) -> None:
+    present = [(key, s) for key, s in needles.items() if s in leaf]
+    if not present:
+        return
+
+    # If both sides are JSON containers (e.g. jsonencode({...}) in Secrets Manager),
+    # compare matching keys/elements recursively so sibling secrets don't interfere.
+    if (leaf[:1] == "{" and live[:1] == "{") or (leaf[:1] == "[" and live[:1] == "["):
+        try:
+            a_obj = json.loads(leaf)
+            b_obj = json.loads(live)
+        except ValueError:
+            a_obj = b_obj = None
+        if type(a_obj) is type(b_obj) and isinstance(a_obj, (dict, list)):
+            for sub_path, sub_leaf in _leaves(a_obj):
+                if not isinstance(sub_leaf, str):
+                    continue
+                sub_live = _at(b_obj, sub_path)
+                if isinstance(sub_live, str):
+                    sub_where = f"{where}.{'.'.join(map(str, sub_path))}"
+                    _scan_string(sub_live, sub_leaf, needles, sub_where, out)
+            return
+
+    # Fast path: exactly one sentinel appearing once.
+    if len(present) == 1:
+        key, s = present[0]
+        pre, _, suf = leaf.partition(s)
+        if s not in suf:
+            if live.startswith(pre) and live.endswith(suf) and len(live) >= len(pre) + len(suf):
+                val = live[len(pre): len(live) - len(suf)]
+                out.setdefault(key, {}).setdefault(val, set()).add(where)
+            return
+
+    # Multi-sentinel or repeated-sentinel string: tokenize into alternating literals and
+    # needle slots, then accept only when lazy and greedy regex matches agree identically
+    # (mathematically unique decomposition) and repeated needles capture the same value.
+    by_len = sorted(present, key=lambda kv: -len(kv[1]))
+    pattern = re.compile("|".join(re.escape(s) for _, s in by_len))
+    s_to_key = {s: key for key, s in by_len}
+    literals: list[str] = []
+    keys: list[object] = []
+    pos = 0
+    for m in pattern.finditer(leaf):
+        literals.append(leaf[pos:m.start()])
+        keys.append(s_to_key[m.group(0)])
+        pos = m.end()
+    literals.append(leaf[pos:])
+    if not keys or any(lit == "" for lit in literals[1:-1]):
+        return
+
+    lazy_re = "^" + re.escape(literals[0]) + "".join(f"(.*?){re.escape(lit)}" for lit in literals[1:]) + "$"
+    greedy_re = "^" + re.escape(literals[0]) + "".join(f"(.*){re.escape(lit)}" for lit in literals[1:]) + "$"
+    m_lazy = re.match(lazy_re, live, re.DOTALL)
+    m_greedy = re.match(greedy_re, live, re.DOTALL)
+    if not m_lazy or not m_greedy or m_lazy.groups() != m_greedy.groups():
+        return
+    captured: dict = {}
+    for key, val in zip(keys, m_lazy.groups()):
+        if key in captured and captured[key] != val:
+            return
+        captured[key] = val
+    for key, val in captured.items():
+        out.setdefault(key, {}).setdefault(val, set()).add(where)
+
+
 def scan(plan: dict, needles: dict) -> dict:
     """For each needle (key -> sentinel string), find resources already in state whose planned
     value contains the sentinel, and read the live value at the same position.
@@ -155,18 +222,11 @@ def scan(plan: dict, needles: dict) -> dict:
         for path, leaf in _leaves(after):
             if not isinstance(leaf, str):
                 continue
-            for key, s in needles.items():
-                if s not in leaf:
-                    continue
-                live = _at(before, path)
-                if not isinstance(live, str):
-                    continue
-                pre, _, suf = leaf.partition(s)
-                if s in suf or not live.startswith(pre) or not live.endswith(suf) or len(live) < len(pre) + len(suf):
-                    continue
-                val = live[len(pre): len(live) - len(suf)]
-                where = f"{rc['address']}.{'.'.join(map(str, path))}"
-                out.setdefault(key, {}).setdefault(val, set()).add(where)
+            live = _at(before, path)
+            if not isinstance(live, str):
+                continue
+            where = f"{rc['address']}.{'.'.join(map(str, path))}"
+            _scan_string(live, leaf, needles, where, out)
     return out
 
 

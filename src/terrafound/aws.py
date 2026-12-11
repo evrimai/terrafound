@@ -170,6 +170,9 @@ MATCHED_ON = {
     "aws_lb_target_group": "name",
     "aws_alb_target_group": "name",
     "aws_lb_listener": "load balancer ARN and port",
+    "aws_lb_listener_rule": "listener ARN and priority",
+    "aws_route53_health_check": "type and endpoint",
+    "aws_sns_topic_subscription": "topic ARN and protocol",
     "aws_rds_cluster_instance": "cluster membership",
 }
 
@@ -585,6 +588,58 @@ def l_listener(a: Aws, v: V, region: str, p, idx) -> list[str]:
     return [x["ListenerArn"] for x in res if x.get("Port") == port]
 
 
+def l_listener_rule(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    listener, prio = v["listener_arn"], v.values.get("priority")
+    if not listener or prio is None or v.unknown.get("priority") is True:
+        return []
+    res = a.client("elbv2", region).describe_rules(ListenerArn=listener).get("Rules", [])
+    want = str(prio)
+    return [x["RuleArn"] for x in res if str(x.get("Priority")) == want]
+
+
+def l_route53_health_check(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    typ = v["type"]
+    if not typ:
+        return []
+    fqdn, ip, path = v["fqdn"], v["ip_address"], v["resource_path"]
+    port = v.values.get("port")
+    if not fqdn and not ip:
+        return []
+    checks = a.paginate("route53", "us-east-1", "list_health_checks", "HealthChecks")
+    out = []
+    for hc in checks:
+        cfg = hc.get("HealthCheckConfig") or {}
+        if cfg.get("Type") != typ:
+            continue
+        if fqdn and cfg.get("FullyQualifiedDomainName") != fqdn:
+            continue
+        if ip and cfg.get("IPAddress") != ip:
+            continue
+        if port is not None and cfg.get("Port") != port:
+            continue
+        if path and cfg.get("ResourcePath") != path:
+            continue
+        out.append(hc["Id"])
+    return out
+
+
+def l_sns_subscription(a: Aws, v: V, region: str, p, idx) -> list[str]:
+    topic, proto = v["topic_arn"], v["protocol"]
+    if not topic or not proto:
+        return []
+    subs = a.paginate("sns", region, "list_subscriptions_by_topic", "Subscriptions", TopicArn=topic)
+    subs = [
+        s for s in subs
+        if s.get("Protocol") == proto
+        and s.get("SubscriptionArn")
+        and s["SubscriptionArn"] not in ("PendingConfirmation", "Deleted")
+    ]
+    endpoint = v["endpoint"]
+    if isinstance(endpoint, str) and endpoint and not endpoint.startswith("TFNDVAR"):
+        subs = [s for s in subs if s.get("Endpoint") == endpoint]
+    return [s["SubscriptionArn"] for s in subs]
+
+
 def l_rds_instance(a: Aws, v: V, region: str, p, idx) -> list[str]:
     if v["identifier"] or not v["cluster_identifier"]:
         return []
@@ -632,5 +687,8 @@ LOOKUPS: dict[str, Callable] = {
     "aws_lb_target_group": l_tg,
     "aws_alb_target_group": l_tg,
     "aws_lb_listener": l_listener,
+    "aws_lb_listener_rule": l_listener_rule,
+    "aws_route53_health_check": l_route53_health_check,
+    "aws_sns_topic_subscription": l_sns_subscription,
     "aws_rds_cluster_instance": l_rds_instance,
 }

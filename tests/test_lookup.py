@@ -187,3 +187,42 @@ def test_acm_stays_ambiguous_without_evidence():
     assert sorted(l_acm(a, V(p.after), "us-east-1", p, acm_index({"arn": "arn:aws:cloudfront::1:distribution/D1"}))) \
         == ["arn:cert/1", "arn:cert/2"]
     assert sorted(l_acm(a, V(p.after), "us-east-1", p, acm_index(None))) == ["arn:cert/1", "arn:cert/2"]
+
+
+def test_new_aws_lookups_route53_hc_sns_sub_listener_rule():
+    from terrafound.aws import l_listener_rule, l_route53_health_check, l_sns_subscription
+
+    class FakeClient:
+        def __init__(self, pages=None, rules=None):
+            self._pages = pages or {}
+            self._rules = rules or []
+
+        def paginate(self, svc, region, op, key, **kw):
+            return self._pages.get((svc, op), [])
+
+        def client(self, svc, region=None):
+            return self
+
+        def describe_rules(self, ListenerArn):
+            return {"Rules": self._rules}
+
+    a = FakeClient(
+        pages={
+            ("route53", "list_health_checks"): [
+                {"Id": "hc-1", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "api.evrim.ai", "Port": 443, "ResourcePath": "/health"}},
+                {"Id": "hc-2", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "other.evrim.ai", "Port": 443, "ResourcePath": "/health"}},
+            ],
+            ("sns", "list_subscriptions_by_topic"): [
+                {"SubscriptionArn": "arn:aws:sns:us-east-1:1:t:sub1", "Protocol": "email", "Endpoint": "oncall@evrim.ai"},
+                {"SubscriptionArn": "PendingConfirmation", "Protocol": "email", "Endpoint": "pending@evrim.ai"},
+            ],
+        },
+        rules=[
+            {"RuleArn": "arn:rule/default", "Priority": "default"},
+            {"RuleArn": "arn:rule/100", "Priority": "100"},
+        ],
+    )
+    assert l_route53_health_check(a, V({"type": "HTTPS", "fqdn": "api.evrim.ai", "port": 443, "resource_path": "/health"}), "us-east-1", None, None) == ["hc-1"]
+    assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "TFNDVAR00oncall_email"}), "us-east-1", None, None) == ["arn:aws:sns:us-east-1:1:t:sub1"]
+    assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "other@evrim.ai"}), "us-east-1", None, None) == []
+    assert l_listener_rule(a, V({"listener_arn": "arn:listener/1", "priority": 100}), "us-east-1", None, None) == ["arn:rule/100"]

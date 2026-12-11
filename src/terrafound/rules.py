@@ -7,6 +7,7 @@ on full attribute sets from an old state file alike.
 
 from __future__ import annotations
 
+import re
 import string
 from dataclasses import dataclass
 from typing import Callable
@@ -199,6 +200,94 @@ def budgets(v: V, c: Ctx) -> str | None:
     return f"{acct}:{name}" if name and acct else None
 
 
+def _k8s_meta(namespaced: bool) -> Rule:
+    def rule(v: V, c: Ctx) -> str | None:
+        meta = v.values.get("metadata")
+        if v.unknown.get("metadata") is True or not isinstance(meta, list) or not meta or not isinstance(meta[0], dict):
+            return None
+        unk = v.unknown.get("metadata")
+        unk0 = unk[0] if isinstance(unk, list) and unk and isinstance(unk[0], dict) else {}
+        if unk0.get("name") is True:
+            return None
+        name = _s(meta[0].get("name"))
+        if not name:
+            return None
+        if not namespaced:
+            return name
+        if unk0.get("namespace") is True:
+            return None
+        ns = _s(meta[0].get("namespace")) or "default"
+        return f"{ns}/{name}"
+
+    return rule
+
+
+def helm_release_id(v: V, c: Ctx) -> str | None:
+    name = _s(v["name"])
+    if not name or v.unknown.get("namespace") is True:
+        return None
+    ns = _s(v["namespace"]) or "default"
+    return f"{ns}/{name}"
+
+
+_YAML_SCALAR = re.compile(r'^[ \t]*([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.+?)[ \t]*$')
+
+
+def _unquote_yaml(raw: str) -> str | None:
+    s = raw.strip()
+    if not s or s.startswith("#"):
+        return None
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    if " #" in s:
+        s = s.split(" #", 1)[0].rstrip()
+    return s or None
+
+
+def kubectl_manifest_id(v: V, c: Ctx) -> str | None:
+    body = _s(v["yaml_body"])
+    if not body:
+        return None
+    api_version: str | None = None
+    kind: str | None = None
+    name: str | None = None
+    namespace: str | None = None
+    in_meta = False
+    meta_indent = -1
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_meta = False
+            if stripped == "metadata:":
+                in_meta = True
+                meta_indent = 0
+                continue
+            m = _YAML_SCALAR.match(line)
+            if m:
+                k, val = m.group(1), _unquote_yaml(m.group(2))
+                if k == "apiVersion" and val:
+                    api_version = val
+                elif k == "kind" and val:
+                    kind = val
+        elif in_meta:
+            if meta_indent == 0:
+                meta_indent = indent
+            if indent == meta_indent:
+                m = _YAML_SCALAR.match(line)
+                if m:
+                    k, val = m.group(1), _unquote_yaml(m.group(2))
+                    if k == "name" and val:
+                        name = val
+                    elif k == "namespace" and val:
+                        namespace = val
+    if not api_version or not kind or not name:
+        return None
+    return f"{api_version}//{kind}//{name}//{namespace}" if namespace else f"{api_version}//{kind}//{name}"
+
+
 RULES: dict[str, Rule] = {
     # IAM
     "aws_iam_role": attr("name"),
@@ -302,6 +391,44 @@ RULES: dict[str, Rule] = {
     "aws_cloudtrail": attr("name"),
     "aws_sfn_state_machine": attr("arn"),
     "aws_api_gateway_rest_api": attr("id"),
+    "aws_api_gateway_account": lambda v, c: "api-gateway-account",
+    "aws_ec2_tag": fmt("{resource_id},{key}"),
+    "aws_wafv2_web_acl_association": fmt("{resource_arn},{web_acl_arn}"),
+    # Kubernetes / Helm / kubectl
+    "kubernetes_namespace": _k8s_meta(False),
+    "kubernetes_namespace_v1": _k8s_meta(False),
+    "kubernetes_storage_class": _k8s_meta(False),
+    "kubernetes_storage_class_v1": _k8s_meta(False),
+    "kubernetes_cluster_role": _k8s_meta(False),
+    "kubernetes_cluster_role_v1": _k8s_meta(False),
+    "kubernetes_cluster_role_binding": _k8s_meta(False),
+    "kubernetes_cluster_role_binding_v1": _k8s_meta(False),
+    "kubernetes_secret": _k8s_meta(True),
+    "kubernetes_secret_v1": _k8s_meta(True),
+    "kubernetes_config_map": _k8s_meta(True),
+    "kubernetes_config_map_v1": _k8s_meta(True),
+    "kubernetes_service_account": _k8s_meta(True),
+    "kubernetes_service_account_v1": _k8s_meta(True),
+    "kubernetes_service": _k8s_meta(True),
+    "kubernetes_service_v1": _k8s_meta(True),
+    "kubernetes_deployment": _k8s_meta(True),
+    "kubernetes_deployment_v1": _k8s_meta(True),
+    "kubernetes_daemon_set_v1": _k8s_meta(True),
+    "kubernetes_stateful_set_v1": _k8s_meta(True),
+    "kubernetes_job_v1": _k8s_meta(True),
+    "kubernetes_cron_job_v1": _k8s_meta(True),
+    "kubernetes_ingress_v1": _k8s_meta(True),
+    "kubernetes_role": _k8s_meta(True),
+    "kubernetes_role_v1": _k8s_meta(True),
+    "kubernetes_role_binding": _k8s_meta(True),
+    "kubernetes_role_binding_v1": _k8s_meta(True),
+    "kubernetes_pod_disruption_budget_v1": _k8s_meta(True),
+    "kubernetes_horizontal_pod_autoscaler_v2": _k8s_meta(True),
+    "kubernetes_network_policy_v1": _k8s_meta(True),
+    "kubernetes_persistent_volume_claim": _k8s_meta(True),
+    "kubernetes_persistent_volume_claim_v1": _k8s_meta(True),
+    "helm_release": helm_release_id,
+    "kubectl_manifest": kubectl_manifest_id,
     # Datadog: the import ID for these is the metric name
     "datadog_logs_metric": attr("name"),
     "datadog_spans_metric": attr("name"),
@@ -335,6 +462,7 @@ STATE_ID_NOT_IMPORTABLE = {
     "time_sleep",
     "vercel_project_domain",
     "vercel_project_environment_variable",
+    "kubectl_manifest",
 }
 
 # Resources with no remote object. Planning to create them is harmless.
@@ -342,6 +470,7 @@ NO_REMOTE_OBJECT_SAFE = {
     "aws_acm_certificate_validation",
     "time_sleep",
     "null_resource",  # flagged separately when it has provisioners
+    "terraform_data",
 }
 
 # Local-only resources whose value can be recovered from consumers (see secrets.py).

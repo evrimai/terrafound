@@ -328,7 +328,8 @@ def _sentinel_missing_vars(tf: Terraform, out: Path) -> tuple[dict[str, str], Te
             for name in missing:
                 if name in sentinels:
                     continue
-                sentinels[name] = f"TFNDVAR{len(sentinels):02d}" + re.sub(r"[^A-Za-z0-9]", "", name)[:24]
+                base = f"TFNDVAR{len(sentinels):02d}" + re.sub(r"[^A-Za-z0-9]", "", name)[:24]
+                sentinels[name] = (base + "Zq" * 16)[:max(32, len(base))]
                 tf.var_args.append(f"-var={name}={sentinels[name]}")
     if sentinels:
         log.info(f"{len(sentinels)} required variables have no value; probing for them: {', '.join(sorted(sentinels))}")

@@ -108,8 +108,13 @@ def _check_file(rel: str, text: str, workspace: str | None) -> list[Blocked]:
             add("tfe_usage", m.start(), f"`{'data.' if kind == 'data' else ''}{name}` uses the HCP Terraform API.", True)
         elif kind == "provider" and labels[:1] == ["tfe"]:
             add("tfe_usage", m.start(), 'provider "tfe" uses the HCP Terraform API.', True)
-        if kind in ("data", "provider") and HCP_HOST in body and not (
-                kind == "data" and labels[:1] == ["terraform_remote_state"]) and labels[:1] != ["tfe"]:
+        if (
+            kind in ("data", "provider")
+            and HCP_HOST in body
+            and not (kind == "data" and labels[:1] == ["terraform_remote_state"])
+            and not (kind == "data" and labels and labels[0].startswith("aws_"))
+            and labels[:1] != ["tfe"]
+        ):
             add("hcp_call", m.start(), f"`{'data.' if kind == 'data' else 'provider '}{name}` calls {HCP_HOST}, which "
                 "is unreachable; the plan would hang and then fail.", True)
         if kind == "provider" and labels[:1] == ["aws"]:

@@ -79,3 +79,21 @@ def test_clean_config_has_no_findings(tmp_path):
     (tmp_path / ".terraform.lock.hcl").write_text("")
     (tmp_path / "terrafound_override.tf").write_text('terraform {\n  backend "local" {}\n}\n')
     assert check(tmp_path) == []
+
+
+def test_aws_data_sources_referencing_hcp_host_are_not_hcp_calls(tmp_path):
+    (tmp_path / "main.tf").write_text(
+        'data "aws_iam_openid_connect_provider" "hcp" {\n'
+        '  url = "https://app.terraform.io"\n'
+        '}\n'
+        'data "aws_iam_policy_document" "trust" {\n'
+        '  statement {\n'
+        '    condition {\n'
+        '      test     = "StringEquals"\n'
+        '      variable = "app.terraform.io:aud"\n'
+        '      values   = ["aws.workload.identity"]\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+    )
+    assert check(tmp_path) == []

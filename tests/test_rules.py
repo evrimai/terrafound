@@ -45,6 +45,22 @@ CTX = Ctx(account_id="111122223333", partition="aws", region="us-east-1")
         ("aws_eks_node_group", {"cluster_name": "c", "node_group_name": "ng"}, "c:ng"),
         ("aws_sqs_queue", {"url": "https://sqs.us-east-1.amazonaws.com/1/q"}, "https://sqs.us-east-1.amazonaws.com/1/q"),
         ("aws_iam_account_password_policy", {}, "iam-account-password-policy"),
+        ("aws_api_gateway_account", {}, "api-gateway-account"),
+        ("aws_ec2_tag", {"resource_id": "vol-123", "key": "Backup"}, "vol-123,Backup"),
+        ("aws_wafv2_web_acl_association", {"resource_arn": "arn:alb", "web_acl_arn": "arn:waf"}, "arn:alb,arn:waf"),
+        ("kubernetes_namespace", {"metadata": [{"name": "laminar"}]}, "laminar"),
+        ("kubernetes_storage_class_v1", {"metadata": [{"name": "gp3"}]}, "gp3"),
+        ("kubernetes_secret", {"metadata": [{"name": "app-secret", "namespace": "prod"}]}, "prod/app-secret"),
+        ("kubernetes_secret", {"metadata": [{"name": "app-secret"}]}, "default/app-secret"),
+        ("kubernetes_ingress_v1", {"metadata": [{"name": "web", "namespace": "app"}]}, "app/web"),
+        ("helm_release", {"name": "laminar", "namespace": "laminar"}, "laminar/laminar"),
+        ("helm_release", {"name": "redis"}, "default/redis"),
+        ("kubectl_manifest", {
+            "yaml_body": "apiVersion: elbv2.k8s.aws/v1beta1\nkind: TargetGroupBinding\nmetadata:\n  name: api-tgb\n  namespace: prod\nspec:\n  targetType: ip\n"
+        }, "elbv2.k8s.aws/v1beta1//TargetGroupBinding//api-tgb//prod"),
+        ("kubectl_manifest", {
+            "yaml_body": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: custom\n"
+        }, "v1//Namespace//custom"),
     ],
 )
 def test_rule(type_, values, want):

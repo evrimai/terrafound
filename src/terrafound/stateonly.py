@@ -43,6 +43,7 @@ STATE_ONLY: dict[str, list[str]] = {
     "aws_eip": ["associate_with_private_ip"],
     "aws_nat_gateway": [],
     "aws_security_group": ["revoke_rules_on_delete"],
+    "aws_sns_topic_subscription": ["confirmation_timeout_in_minutes", "endpoint_auto_confirms"],
     "aws_iam_policy_attachment": [],
 }
 STATE_ONLY = {k: v for k, v in STATE_ONLY.items() if v}

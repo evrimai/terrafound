@@ -51,6 +51,58 @@ def test_scan_ignores_sentinel_appearing_twice():
     assert scan(plan, {"k": "SENT"}) == {}
 
 
+def test_scan_recovers_multiple_secrets_from_json_payload():
+    import json
+
+    live_json = json.dumps({
+        "CLICKHOUSE_PASSWORD": "ch-real-password",
+        "CLICKHOUSE_RO_PASSWORD": "ch-real-password",
+        "DATABASE_URL": "postgresql://laminar:pg-real-password@db.internal:5432/laminar",
+        "POSTGRES_PASSWORD": "pg-real-password",
+        "NEXTAUTH_SECRET": "na-real-secret",
+    })
+    plan_json = json.dumps({
+        "CLICKHOUSE_PASSWORD": "TFND000ZqZqZq",
+        "CLICKHOUSE_RO_PASSWORD": "TFND000ZqZqZq",
+        "DATABASE_URL": "postgresql://laminar:TFND001ZqZqZq@db.internal:5432/laminar",
+        "POSTGRES_PASSWORD": "TFND001ZqZqZq",
+        "NEXTAUTH_SECRET": "TFND002ZqZqZq",
+    })
+    plan = {"resource_changes": [
+        change("aws_secretsmanager_secret_version.creds",
+               {"secret_string": live_json}, {"secret_string": plan_json},
+               type_="aws_secretsmanager_secret_version"),
+    ]}
+    got = scan(plan, {"ch": "TFND000ZqZqZq", "pg": "TFND001ZqZqZq", "na": "TFND002ZqZqZq"})
+    assert list(got["ch"]) == ["ch-real-password"]
+    assert list(got["pg"]) == ["pg-real-password"]
+    assert list(got["na"]) == ["na-real-secret"]
+
+
+def test_scan_recovers_multi_sentinel_compound_string():
+    plan = {"resource_changes": [
+        change("kubernetes_secret.modal",
+               {"data": {"api-key": "ak-12345.as-67890"}},
+               {"data": {"api-key": "TFNDVAR00id.TFNDVAR01sec"}},
+               type_="kubernetes_secret"),
+    ]}
+    got = scan(plan, {"id": "TFNDVAR00id", "sec": "TFNDVAR01sec"})
+    assert got == {
+        "id": {"ak-12345": {"kubernetes_secret.modal.data.api-key"}},
+        "sec": {"as-67890": {"kubernetes_secret.modal.data.api-key"}},
+    }
+
+
+def test_scan_skips_ambiguous_multi_sentinel_string():
+    plan = {"resource_changes": [
+        change("kubernetes_secret.modal",
+               {"data": {"api-key": "a.b.c"}},
+               {"data": {"api-key": "TFNDVAR00id.TFNDVAR01sec"}},
+               type_="kubernetes_secret"),
+    ]}
+    assert scan(plan, {"id": "TFNDVAR00id", "sec": "TFNDVAR01sec"}) == {}
+
+
 def test_password_sentinel_and_urlencoded_value():
     p = pending("random_password.api", "random_password", {"length": 24})
     pr = _sentinel(p, 0)
