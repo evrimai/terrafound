@@ -318,9 +318,9 @@ def l_eip(a: Aws, v: V, region: str, p: "Pending", idx: "PlanIndex") -> list[str
             if not isinstance(alloc, str) or not alloc:
                 continue
             any_hit.append((address, alloc))
-            if pa.index == p.addr.index:
+            if pa.key == p.addr.key:
                 same_idx.append((address, alloc))
-        hits = same_idx or (any_hit if p.addr.index is None else [])
+        hits = same_idx or (any_hit if p.addr.key is None else [])
         allocs = sorted({alloc for _, alloc in hits})
         if len(allocs) == 1:
             who = ", ".join(sorted({addr for addr, _ in hits}))
