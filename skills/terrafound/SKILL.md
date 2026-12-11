@@ -110,8 +110,6 @@ rebuild (never point a `backend` at anything from it), then run `rebuild` again.
   this directory was deployed as.
 - `lookup_scope`: lookups ran in one account. Check the IDs found for resources on that provider,
   or rebuild with `--profile` for its account.
-- `no_lockfile`: ask the user for the lock file from CI or pin provider versions; otherwise expect
-  provider-version drift in the plan.
 - Missing variables: list the unrecovered ones to the user. Names built from them will be wrong
   until they supply the values.
 

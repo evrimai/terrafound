@@ -74,7 +74,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
 
     findings = preflight.check(root, ns.workspace)
     if any(f.fatal for f in findings):
-        md = write(out, summarize({}), {}, {}, {}, {}, ns.tf, blocked=findings, state_path=tf.state_path)
+        md = write(out, summarize({}), {}, {}, {}, {}, ns.tf, blocked=findings, state_path=tf.state_path, notes=_notes(tf))
         log.warn(f"{sum(f.fatal for f in findings)} problem(s) in the configuration stop the run before init; see {md}")
         return preflight.EXIT_BLOCKED
     tf.init()
@@ -106,7 +106,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
                 pass
             elif blocked:
                 write(out, summarize({}), resolutions, {}, imported, sources, ns.tf, {}, blocked,
-                      blocked=findings, state_path=tf.state_path)
+                      blocked=findings, state_path=tf.state_path, notes=_notes(tf))
                 log.warn(f"the configuration doesn't plan against empty state; see {out / 'report.md'}")
                 return EXIT_DECISIONS
             else:
@@ -199,7 +199,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     summary = summarize(final)
     decisions = collect(final, local, var_report, var_sentinels, resolutions, local_refs)
     md = write(out, summary, resolutions, local, imported, sources, ns.tf, var_report, decisions, tf.state_edits,
-               blocked=findings, state_path=tf.state_path)
+               blocked=findings, state_path=tf.state_path, notes=_notes(tf))
     fp = {k: len(v) for k, v in summary.items()}
     n_open = sum(d.open for d in decisions)
     log.info(f"done: {len(imported)} imported; final plan {fp['create']} create, {fp['update']} update, "
@@ -214,6 +214,15 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
     if n_open:
         return EXIT_DECISIONS
     return 0 if not (fp["replace"] or fp["delete"]) else 3
+
+
+def _notes(tf: Terraform) -> list[str]:
+    if tf.had_lockfile:
+        return []
+    return ["The root module has no `.terraform.lock.hcl`, so `init` used the newest provider versions the "
+            "configuration allows. They can differ from the versions that wrote the old state, and the plan can show "
+            "differences because of that. terrafound removed the lock file `init` created in the root module; a copy "
+            f"is in `{tf.workdir / '.terraform.lock.hcl'}`."]
 
 
 def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: dict[str, Harvested],
