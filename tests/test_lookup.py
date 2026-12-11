@@ -132,3 +132,58 @@ def test_same_id_in_two_modules_in_one_region_is_a_duplicate():
     res = resolve(ps, PlanIndex(raw={}), {}, None, aws=FakeAws(Lookup(["rtb-1"])))
     reject_duplicates(res, {}, {})
     assert [r.status for r in res] == [DUPLICATE, DUPLICATE]
+
+
+class FakeAcm:
+    def __init__(self, certs, in_use):
+        self.certs, self.in_use = certs, in_use
+
+    def paginate(self, *a, **kw):
+        return self.certs
+
+    def client(self, service, region=None):
+        return self
+
+    def describe_certificate(self, CertificateArn):
+        return {"Certificate": {"InUseBy": self.in_use.get(CertificateArn, [])}}
+
+
+def acm_index(dist_before):
+    raw = {
+        "configuration": {"root_module": {"resources": [
+            {"address": "aws_acm_certificate.site", "mode": "managed", "type": "aws_acm_certificate", "name": "site",
+             "expressions": {}},
+            {"address": "aws_cloudfront_distribution.site", "mode": "managed", "type": "aws_cloudfront_distribution",
+             "name": "site", "expressions": {"viewer_certificate": [{"acm_certificate_arn": {
+                 "references": ["aws_acm_certificate.site.arn", "aws_acm_certificate.site"]}}]}},
+        ]}},
+        "resource_changes": [
+            {"address": "aws_cloudfront_distribution.site", "mode": "managed", "type": "aws_cloudfront_distribution",
+             "change": {"actions": ["update"], "before": dist_before, "after": {}}},
+        ],
+    }
+    return PlanIndex.load(raw)
+
+
+CERTS = [{"CertificateArn": "arn:cert/1", "DomainName": "example.com", "Status": "ISSUED"},
+         {"CertificateArn": "arn:cert/2", "DomainName": "example.com", "Status": "ISSUED"}]
+
+
+def test_acm_prefers_the_cert_in_use_by_an_imported_consumer():
+    from terrafound.aws import l_acm
+
+    p = pending("aws_acm_certificate.site", "aws_acm_certificate", {"domain_name": "example.com"})
+    a = FakeAcm(CERTS, {"arn:cert/2": ["arn:aws:cloudfront::1:distribution/D1"]})
+    got = l_acm(a, V(p.after), "us-east-1", p, acm_index({"arn": "arn:aws:cloudfront::1:distribution/D1"}))
+    assert isinstance(got, Lookup) and got.candidates == ["arn:cert/2"] and not got.weak
+    assert "distribution/D1" in got.evidence
+
+
+def test_acm_stays_ambiguous_without_evidence():
+    from terrafound.aws import l_acm
+
+    p = pending("aws_acm_certificate.site", "aws_acm_certificate", {"domain_name": "example.com"})
+    a = FakeAcm(CERTS, {"arn:cert/2": ["arn:aws:cloudfront::1:distribution/OTHER"]})
+    assert sorted(l_acm(a, V(p.after), "us-east-1", p, acm_index({"arn": "arn:aws:cloudfront::1:distribution/D1"}))) \
+        == ["arn:cert/1", "arn:cert/2"]
+    assert sorted(l_acm(a, V(p.after), "us-east-1", p, acm_index(None))) == ["arn:cert/1", "arn:cert/2"]
