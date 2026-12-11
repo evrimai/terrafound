@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
+from . import addr as A
 from . import log
 from .rules import V
 
@@ -80,6 +81,8 @@ class Aws:
         try:
             if fn:
                 got = fn(self, v, region, p, idx)
+                if isinstance(got, Lookup):
+                    return got
                 if got:
                     why = _weak_reason(p.type, v)
                     return Lookup(sorted(set(got)), weak=bool(why), evidence=why or _matched_on(p.type, v))
@@ -401,9 +404,31 @@ def l_acm(a: Aws, v: V, region: str, p, idx) -> list[str]:
     issued = [c for c in hits if c.get("Status") == "ISSUED"]
     if len(issued) == 1:
         return [issued[0]["CertificateArn"]]
-    if len(hits) > 1 and issued:
+    if len(issued) > 1:
+        users = _consumer_arns(p, idx)
+        used = [c["CertificateArn"] for c in issued if users and users & set(
+            a.client("acm", region).describe_certificate(CertificateArn=c["CertificateArn"])
+            ["Certificate"].get("InUseBy") or [])]
+        if len(used) == 1:
+            return Lookup(used, evidence="domain name, and the only issued certificate in use by "
+                          + ", ".join(sorted(users)))
         hits = issued
     return [c["CertificateArn"] for c in hits]
+
+
+def _consumer_arns(p: "Pending", idx: "PlanIndex") -> set[str]:
+    """ARNs of already-imported resources that reference this certificate in the configuration (for a
+    listener, its load balancer). ACM lists those in InUseBy."""
+    out: set[str] = set()
+    users = idx.consumers_of(p.addr.config_key)
+    for address, rc in idx.changes.items():
+        pa = A.try_parse(address)
+        before = (rc.get("change") or {}).get("before")
+        if pa and pa.config_key in users and isinstance(before, dict):
+            for k in ("arn", "load_balancer_arn"):
+                if isinstance(before.get(k), str):
+                    out.add(before[k])
+    return out
 
 
 def l_cf_dist(a: Aws, v: V, region: str, p, idx) -> list[str]:
