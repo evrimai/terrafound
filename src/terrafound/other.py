@@ -177,8 +177,13 @@ class Others:
         if type_ == "temporalcloud_apikey" and v["display_name"] and v["owner_id"]:
             want_name, want_owner = v["display_name"], v["owner_id"]
             params = {"owner_id": str(want_owner)}
-            if v["owner_type"]:
-                params["owner_type"] = str(v["owner_type"])
+            otype = v["owner_type"]
+            if otype:
+                mapped = {
+                    "service-account": "OWNER_TYPE_SERVICE_ACCOUNT",
+                    "user": "OWNER_TYPE_USER",
+                }.get(str(otype).lower(), str(otype))
+                params["owner_type"] = mapped
             items = self._tc_list("/cloud/api-keys", ("apiKeys", "api_keys"), params=params)
             out = []
             for ak in items:

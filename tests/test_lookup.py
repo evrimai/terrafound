@@ -283,6 +283,7 @@ def test_temporalcloud_lookups(monkeypatch):
         if "/cloud/service-accounts" in url:
             return {"serviceAccount": [{"id": "sa-1", "spec": {"name": "fleet_sa"}}]}
         if "/cloud/api-keys" in url:
+            assert "owner_type=OWNER_TYPE_SERVICE_ACCOUNT" in url
             return {"apiKeys": [{"id": "ak-1", "spec": {"displayName": "fleet-api-2027", "ownerId": "sa-1"}}]}
         return {}
 
