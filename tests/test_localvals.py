@@ -57,14 +57,14 @@ def test_scan_recovers_multiple_secrets_from_json_payload():
     live_json = json.dumps({
         "CLICKHOUSE_PASSWORD": "ch-real-password",
         "CLICKHOUSE_RO_PASSWORD": "ch-real-password",
-        "DATABASE_URL": "postgresql://laminar:pg-real-password@db.internal:5432/laminar",
+        "DATABASE_URL": "db+driver://appuser:pg-real-password@db.example.internal:5432/appdb",
         "POSTGRES_PASSWORD": "pg-real-password",
         "NEXTAUTH_SECRET": "na-real-secret",
     })
     plan_json = json.dumps({
         "CLICKHOUSE_PASSWORD": "TFND000ZqZqZq",
         "CLICKHOUSE_RO_PASSWORD": "TFND000ZqZqZq",
-        "DATABASE_URL": "postgresql://laminar:TFND001ZqZqZq@db.internal:5432/laminar",
+        "DATABASE_URL": "db+driver://appuser:TFND001ZqZqZq@db.example.internal:5432/appdb",
         "POSTGRES_PASSWORD": "TFND001ZqZqZq",
         "NEXTAUTH_SECRET": "TFND002ZqZqZq",
     })

@@ -209,12 +209,12 @@ def test_new_aws_lookups_route53_hc_sns_sub_listener_rule():
     a = FakeClient(
         pages={
             ("route53", "list_health_checks"): [
-                {"Id": "hc-1", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "api.evrim.ai", "Port": 443, "ResourcePath": "/health"}},
-                {"Id": "hc-2", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "other.evrim.ai", "Port": 443, "ResourcePath": "/health"}},
+                {"Id": "hc-1", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "api.example.com", "Port": 443, "ResourcePath": "/health"}},
+                {"Id": "hc-2", "HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "other.example.com", "Port": 443, "ResourcePath": "/health"}},
             ],
             ("sns", "list_subscriptions_by_topic"): [
-                {"SubscriptionArn": "arn:aws:sns:us-east-1:1:t:sub1", "Protocol": "email", "Endpoint": "oncall@evrim.ai"},
-                {"SubscriptionArn": "PendingConfirmation", "Protocol": "email", "Endpoint": "pending@evrim.ai"},
+                {"SubscriptionArn": "arn:aws:sns:us-east-1:1:t:sub1", "Protocol": "email", "Endpoint": "oncall@example.com"},
+                {"SubscriptionArn": "PendingConfirmation", "Protocol": "email", "Endpoint": "pending@example.com"},
             ],
         },
         rules=[
@@ -222,9 +222,9 @@ def test_new_aws_lookups_route53_hc_sns_sub_listener_rule():
             {"RuleArn": "arn:rule/100", "Priority": "100"},
         ],
     )
-    assert l_route53_health_check(a, V({"type": "HTTPS", "fqdn": "api.evrim.ai", "port": 443, "resource_path": "/health"}), "us-east-1", None, None) == ["hc-1"]
+    assert l_route53_health_check(a, V({"type": "HTTPS", "fqdn": "api.example.com", "port": 443, "resource_path": "/health"}), "us-east-1", None, None) == ["hc-1"]
     assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "TFNDVAR00oncall_email"}), "us-east-1", None, None) == ["arn:aws:sns:us-east-1:1:t:sub1"]
-    assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "other@evrim.ai"}), "us-east-1", None, None) == []
+    assert l_sns_subscription(a, V({"topic_arn": "arn:aws:sns:us-east-1:1:t", "protocol": "email", "endpoint": "other@example.com"}), "us-east-1", None, None) == []
     assert l_listener_rule(a, V({"listener_arn": "arn:listener/1", "priority": 100}), "us-east-1", None, None) == ["arn:rule/100"]
 
 
@@ -236,14 +236,14 @@ def test_wafv2_lookups():
             return self
 
         def list_web_acls(self, Scope, NextMarker=None):
-            return {"WebACLs": [{"Id": "acl-1", "Name": "evrim-production-waf"}]}
+            return {"WebACLs": [{"Id": "acl-1", "Name": "acme-prod-waf"}]}
 
         def list_ip_sets(self, Scope, NextMarker=None):
-            return {"IPSets": [{"Id": "ip-1", "Name": "incident-blocked-ips"}]}
+            return {"IPSets": [{"Id": "ip-1", "Name": "blocked-ips"}]}
 
     w = FakeWaf()
-    assert LOOKUPS["aws_wafv2_web_acl"](w, V({"name": "evrim-production-waf", "scope": "REGIONAL"}), "us-east-1", None, None) == ["acl-1/evrim-production-waf/REGIONAL"]
-    assert LOOKUPS["aws_wafv2_ip_set"](w, V({"name": "incident-blocked-ips", "scope": "REGIONAL"}), "us-east-1", None, None) == ["ip-1/incident-blocked-ips/REGIONAL"]
+    assert LOOKUPS["aws_wafv2_web_acl"](w, V({"name": "acme-prod-waf", "scope": "REGIONAL"}), "us-east-1", None, None) == ["acl-1/acme-prod-waf/REGIONAL"]
+    assert LOOKUPS["aws_wafv2_ip_set"](w, V({"name": "blocked-ips", "scope": "REGIONAL"}), "us-east-1", None, None) == ["ip-1/blocked-ips/REGIONAL"]
 
 
 def test_vercel_lookup_passes_resource_team_id_and_caches(monkeypatch):
@@ -251,12 +251,12 @@ def test_vercel_lookup_passes_resource_team_id_and_caches(monkeypatch):
 
     def fake_get(url, headers):
         seen.append(url)
-        if "/v9/projects/squid-ui?" in url:
+        if "/v9/projects/web-ui?" in url:
             return {"id": "prj_123"}
         if "/v9/projects/prj_123/env?" in url:
             return {"envs": [
-                {"id": "env_1", "key": "SQUID_UI_API_URL", "target": ["production", "preview"]},
-                {"id": "env_2", "key": "SQUID_UI_SESSION_SECRET", "target": ["production", "preview"]},
+                {"id": "env_1", "key": "APP_API_URL", "target": ["production", "preview"]},
+                {"id": "env_2", "key": "APP_SESSION_SECRET", "target": ["production", "preview"]},
             ]}
         return {}
 
@@ -265,10 +265,10 @@ def test_vercel_lookup_passes_resource_team_id_and_caches(monkeypatch):
     monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
     monkeypatch.delenv("VERCEL_TEAM", raising=False)
     o = Others()
-    p = o.lookup("vercel_project", {"team_id": "team_abc", "name": "squid-ui"}, {})
+    p = o.lookup("vercel_project", {"team_id": "team_abc", "name": "web-ui"}, {})
     assert p.candidates == ["team_abc/prj_123"]
-    e1 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "SQUID_UI_API_URL", "target": ["production", "preview"]}, {})
-    e2 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "SQUID_UI_SESSION_SECRET", "target": ["production", "preview"]}, {})
+    e1 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "APP_API_URL", "target": ["production", "preview"]}, {})
+    e2 = o.lookup("vercel_project_environment_variable", {"team_id": "team_abc", "project_id": "prj_123", "key": "APP_SESSION_SECRET", "target": ["production", "preview"]}, {})
     assert e1.candidates == ["team_abc/prj_123/env_1"]
     assert e2.candidates == ["team_abc/prj_123/env_2"]
     assert all("teamId=team_abc" in u for u in seen)
@@ -279,20 +279,20 @@ def test_temporalcloud_lookups(monkeypatch):
     def fake_get(url, headers):
         assert headers["Authorization"] == "Bearer tc-tok"
         if "/cloud/namespaces" in url:
-            return {"namespaces": [{"namespace": "fleet.acct1", "spec": {"name": "fleet"}}]}
+            return {"namespaces": [{"namespace": "orders.acct1", "spec": {"name": "orders"}}]}
         if "/cloud/service-accounts" in url:
-            return {"serviceAccount": [{"id": "sa-1", "spec": {"name": "fleet_sa"}}]}
+            return {"serviceAccount": [{"id": "sa-1", "spec": {"name": "orders_sa"}}]}
         if "/cloud/api-keys" in url:
             assert "owner_type=OWNER_TYPE_SERVICE_ACCOUNT" in url
-            return {"apiKeys": [{"id": "ak-1", "spec": {"displayName": "fleet-api-2027", "ownerId": "sa-1"}}]}
+            return {"apiKeys": [{"id": "ak-1", "spec": {"displayName": "orders-api-2027", "ownerId": "sa-1"}}]}
         return {}
 
     monkeypatch.setattr("terrafound.other._get", fake_get)
     monkeypatch.setenv("TEMPORAL_CLOUD_API_KEY", "tc-tok")
     o = Others()
-    assert o.lookup("temporalcloud_namespace", {"name": "fleet"}, {}).candidates == ["fleet.acct1"]
-    assert o.lookup("temporalcloud_service_account", {"name": "fleet_sa"}, {}).candidates == ["sa-1"]
-    assert o.lookup("temporalcloud_apikey", {"display_name": "fleet-api-2027", "owner_id": "sa-1", "owner_type": "service-account"}, {}).candidates == ["ak-1"]
+    assert o.lookup("temporalcloud_namespace", {"name": "orders"}, {}).candidates == ["orders.acct1"]
+    assert o.lookup("temporalcloud_service_account", {"name": "orders_sa"}, {}).candidates == ["sa-1"]
+    assert o.lookup("temporalcloud_apikey", {"display_name": "orders-api-2027", "owner_id": "sa-1", "owner_type": "service-account"}, {}).candidates == ["ak-1"]
 
 
 def test_lb_and_tg_name_prefix_default_sg_nacl_iam_key_and_eip_consumer():
@@ -359,22 +359,22 @@ def test_name_prefix_lookups_for_eks_resources():
     class FakeEksAws:
         def paginate(self, svc, region, op, key, **kw):
             if (svc, op) == ("ec2", "describe_security_groups"):
-                return [{"GroupId": "sg-node", "GroupName": "evrim-eks-cluster-node-202510", "Description": "EKS node"}]
+                return [{"GroupId": "sg-node", "GroupName": "acme-eks-cluster-node-202510", "Description": "EKS node"}]
             if (svc, op) == ("iam", "list_roles"):
-                return [{"RoleName": "evrim-eks-cluster-cluster-202510", "Path": "/"}]
+                return [{"RoleName": "acme-eks-cluster-cluster-202510", "Path": "/"}]
             if (svc, op) == ("iam", "list_policies"):
-                return [{"PolicyName": "evrim-eks-encryption-202510", "Path": "/", "Arn": "arn:aws:iam::1:policy/evrim-eks-encryption-202510"}]
+                return [{"PolicyName": "acme-eks-encryption-202510", "Path": "/", "Arn": "arn:aws:iam::1:policy/acme-eks-encryption-202510"}]
             if (svc, op) == ("eks", "list_nodegroups"):
-                return ["karpenter-202510", "fleet-202510"]
+                return ["karpenter-202510", "workers-202510"]
             if (svc, op) == ("ec2", "describe_launch_templates"):
                 return [{"LaunchTemplateId": "lt-123", "LaunchTemplateName": "karpenter-202510"}]
             return []
 
     a = FakeEksAws()
-    assert l_sg(a, V({"name_prefix": "evrim-eks-cluster-node-", "vpc_id": "vpc-1"}), "us-east-1", None, None) == ["sg-node"]
-    assert l_iam_role(a, V({"name_prefix": "evrim-eks-cluster-cluster-"}), "us-east-1", None, None) == ["evrim-eks-cluster-cluster-202510"]
-    assert l_iam_policy(a, V({"name_prefix": "evrim-eks-encryption-"}), "us-east-1", None, None) == ["arn:aws:iam::1:policy/evrim-eks-encryption-202510"]
-    assert l_eks_node_group(a, V({"cluster_name": "evrim-eks-cluster", "node_group_name_prefix": "karpenter-"}), "us-east-1", None, None) == ["evrim-eks-cluster:karpenter-202510"]
+    assert l_sg(a, V({"name_prefix": "acme-eks-cluster-node-", "vpc_id": "vpc-1"}), "us-east-1", None, None) == ["sg-node"]
+    assert l_iam_role(a, V({"name_prefix": "acme-eks-cluster-cluster-"}), "us-east-1", None, None) == ["acme-eks-cluster-cluster-202510"]
+    assert l_iam_policy(a, V({"name_prefix": "acme-eks-encryption-"}), "us-east-1", None, None) == ["arn:aws:iam::1:policy/acme-eks-encryption-202510"]
+    assert l_eks_node_group(a, V({"cluster_name": "acme-eks-cluster", "node_group_name_prefix": "karpenter-"}), "us-east-1", None, None) == ["acme-eks-cluster:karpenter-202510"]
     assert l_launch_template(a, V({"name_prefix": "karpenter-"}), "us-east-1", None, None) == ["lt-123"]
 
 
@@ -402,13 +402,13 @@ def test_disambiguate_multiple_nat_gateways_and_vpc_endpoints():
                         "NatGatewayId": "nat-main",
                         "ConnectivityType": "public",
                         "NatGatewayAddresses": [{"AllocationId": "eipalloc-main"}],
-                        "Tags": [{"Key": "Name", "Value": "evrim-vpc-dev-us-east-1a"}],
+                        "Tags": [{"Key": "Name", "Value": "acme-vpc-us-east-1a"}],
                     },
                     {
-                        "NatGatewayId": "nat-browser",
+                        "NatGatewayId": "nat-egress",
                         "ConnectivityType": "public",
-                        "NatGatewayAddresses": [{"AllocationId": "eipalloc-browser"}],
-                        "Tags": [{"Key": "Name", "Value": "evrim-vpc-dev-fleet-browser-egress-nat"}],
+                        "NatGatewayAddresses": [{"AllocationId": "eipalloc-egress"}],
+                        "Tags": [{"Key": "Name", "Value": "acme-vpc-isolated-egress-nat"}],
                     },
                 ]
             if op == "describe_vpc_endpoints":
@@ -417,34 +417,34 @@ def test_disambiguate_multiple_nat_gateways_and_vpc_endpoints():
                         "VpcEndpointId": "vpce-main-s3",
                         "VpcEndpointType": "Gateway",
                         "RouteTableIds": ["rtb-1", "rtb-2"],
-                        "Tags": [{"Key": "Name", "Value": "evrim-s3-gateway-endpoint"}],
+                        "Tags": [{"Key": "Name", "Value": "acme-s3-gateway-endpoint"}],
                     },
                     {
-                        "VpcEndpointId": "vpce-browser-s3",
+                        "VpcEndpointId": "vpce-isolated-s3",
                         "VpcEndpointType": "Gateway",
-                        "RouteTableIds": ["rtb-browser"],
-                        "Tags": [{"Key": "Name", "Value": "evrim-fleet-browser-s3-gateway-endpoint"}],
+                        "RouteTableIds": ["rtb-isolated"],
+                        "Tags": [{"Key": "Name", "Value": "acme-isolated-s3-gateway-endpoint"}],
                     },
                 ]
             return []
 
     a = FakeEc2()
     # NAT gateway disambiguates by allocation_id or tags (even when allocation_id is unknown)
-    assert l_nat(a, V({"subnet_id": "subnet-1a", "allocation_id": "eipalloc-browser"}), "us-east-1", None, None) == ["nat-browser"]
-    assert l_nat(a, V({"subnet_id": "subnet-1a", "tags": {"Name": "evrim-vpc-dev-us-east-1a"}}), "us-east-1", None, None) == ["nat-main"]
+    assert l_nat(a, V({"subnet_id": "subnet-1a", "allocation_id": "eipalloc-egress"}), "us-east-1", None, None) == ["nat-egress"]
+    assert l_nat(a, V({"subnet_id": "subnet-1a", "tags": {"Name": "acme-vpc-us-east-1a"}}), "us-east-1", None, None) == ["nat-main"]
     # Without distinguishing attrs, both are returned so resolve marks it ambiguous instead of guessing
-    assert l_nat(a, V({"subnet_id": "subnet-1a"}), "us-east-1", None, None) == ["nat-main", "nat-browser"]
+    assert l_nat(a, V({"subnet_id": "subnet-1a"}), "us-east-1", None, None) == ["nat-main", "nat-egress"]
 
     # VPC endpoint disambiguates by route_table_ids or tags (even when route_table_ids are still unknown)
     assert l_vpce(a, V({"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3", "route_table_ids": ["rtb-2", "rtb-1"]}), "us-east-1", None, None) == ["vpce-main-s3"]
     assert l_vpce(
         a,
         V(
-            {"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3", "route_table_ids": [None], "tags": {"Name": "evrim-fleet-browser-s3-gateway-endpoint"}},
+            {"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3", "route_table_ids": [None], "tags": {"Name": "acme-isolated-s3-gateway-endpoint"}},
             {"route_table_ids": [True]},
         ),
         "us-east-1",
         None,
         None,
-    ) == ["vpce-browser-s3"]
-    assert l_vpce(a, V({"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3"}), "us-east-1", None, None) == ["vpce-main-s3", "vpce-browser-s3"]
+    ) == ["vpce-isolated-s3"]
+    assert l_vpce(a, V({"vpc_id": "vpc-1", "service_name": "com.amazonaws.us-east-1.s3"}), "us-east-1", None, None) == ["vpce-main-s3", "vpce-isolated-s3"]
