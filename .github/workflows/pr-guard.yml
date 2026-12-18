@@ -1,0 +1,36 @@
+# Copy this file to `.github/workflows/pr-guard.yml` in each active evrimai repository.
+# Uses the `@v1` release channel in `evrimai/security-guard`.
+#
+# Runs PR Guard (TruffleHog, static Dockerfile/Terraform secret lints, Semgrep,
+# diff-gated Trivy, open Critical/High GitHub Security alerts, and Vercel env-var
+# metadata policy auto-discovered for any Vercel-linked repo).
+#
+# For repos that deploy to Vercel, also copy `templates/vercel-bundle-scan-caller.yml`
+# to `.github/workflows/vercel-bundle-scan.yml`.
+name: PR Guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+concurrency:
+  group: pr-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: read
+  vulnerability-alerts: read
+
+jobs:
+  pr-guard:
+    name: PR Guard
+    uses: evrimai/security-guard/.github/workflows/pr-guard.yml@v1
+    with:
+      enforce: true
+    secrets:
+      HMAC_PEPPER: ${{ secrets.HMAC_PEPPER }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}
