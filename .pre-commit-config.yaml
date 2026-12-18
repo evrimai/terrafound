@@ -1,0 +1,54 @@
+# Canonical pre-commit configuration for evrimai repositories (EVR-1079).
+#
+# Copy to `.pre-commit-config.yaml` at the repository root and uncomment any
+# stack-specific blocks (Python / Terraform) that apply to the repository.
+#
+# One-time developer setup:
+#   uv tool install pre-commit   # or: brew install pre-commit
+#   git config --global init.templateDir ~/.git-template
+#   pre-commit init-templatedir ~/.git-template
+#   pre-commit install           # run once in already-cloned repos
+repos:
+  # Secret scanning on staged diffs (<200ms offline, zero manual binary install,
+  # redacted output). Alternatives: `gitleaks-system` (uses Homebrew gitleaks)
+  # or `gitleaks-docker` (runs inside Docker).
+  # False positives: append `# gitleaks:allow` (or `// gitleaks:allow`) on the
+  # line, add the printed `Fingerprint:` to `.gitleaksignore`, or run
+  # `SKIP=gitleaks git commit` (PR Guard TruffleHog still scans the PR in CI).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # Standard baseline hygiene checks across all repositories.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  # ---------------------------------------------------------------------------
+  # Optional: Python repositories (uncomment for ruff + uv.lock checks)
+  # ---------------------------------------------------------------------------
+  # - repo: https://github.com/astral-sh/ruff-pre-commit
+  #   rev: v0.17.8
+  #   hooks:
+  #     - id: ruff-check
+  #       args: [--fix]
+  #     - id: ruff-format
+  # - repo: https://github.com/astral-sh/uv-pre-commit
+  #   rev: 0.13.17
+  #   hooks:
+  #     - id: uv-lock
+
+  # ---------------------------------------------------------------------------
+  # Optional: Terraform repositories (uncomment for tf-fmt + tf-validate)
+  # ---------------------------------------------------------------------------
+  # - repo: https://github.com/antonbabenko/pre-commit-terraform
+  #   rev: v1.110.0
+  #   hooks:
+  #     - id: terraform_fmt
+  #     - id: terraform_validate
